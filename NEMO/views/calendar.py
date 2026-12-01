@@ -25,6 +25,7 @@ from django.db.models.functions import Concat
 from django.http import HttpResponseBadRequest, HttpResponse, HttpResponseNotFound, HttpResponseRedirect, JsonResponse
 from django.shortcuts import render, get_object_or_404, redirect
 from django.template import Template, Context
+from django.urls import reverse
 from django.utils import timezone, dateformat
 from django.views.decorators.http import require_GET, require_POST
 from django.utils.html import escape
@@ -2480,6 +2481,28 @@ def book_sequential_tool_slot(request):
 		start = start_local.astimezone(pytz.UTC)
 		end = end_local.astimezone(pytz.UTC)
 
+		reservation = Reservation()
+		reservation.user = user
+		reservation.creator = user
+		reservation.tool = tool
+		reservation.project = project
+		reservation.start = start
+		reservation.end = end
+		reservation.short_notice = determine_insufficient_notice(tool, start)
+		reservation.created = timezone.now()
+		reservation.updated = timezone.now()
+
+		# Run the policy check (including the requirements check) before doing anything else,
+		# including before presenting the configuration dialog. This ensures a user who cannot
+		# legally make this reservation (e.g. they don't meet the tool's requirements, or the
+		# slot is no longer available) is stopped immediately with a clear error message instead
+		# of being routed into a configuration dialog or silently failing later.
+		policy_problems, overridable = check_policy_to_save_reservation(request, None, reservation, user, explicit_policy_override)
+
+		if policy_problems:
+			messages.error(request, " ".join(policy_problems))
+			return redirect(reverse('sequential_tool_schedule'))
+
 		# If this tool requires configuration and the user hasn't submitted configuration
 		# information yet, present a configuration form before finalizing the reservation.
 		if tool.is_configurable() and not configured:
@@ -2490,31 +2513,20 @@ def book_sequential_tool_slot(request):
 			configuration_information['end'] = end_str
 			return render(request, 'calendar/sequential_tool_configuration.html', configuration_information)
 
-		reservation = Reservation()
-		reservation.user = user
-		reservation.creator = user
-		reservation.tool = tool
-		reservation.project = project
-		reservation.start = start
-		reservation.end = end
-		reservation.short_notice = determine_insufficient_notice(tool, start)
-
 		if tool.is_configurable() and configured:
 			reservation.additional_information, reservation.self_configuration, res_conf = extract_configuration(request)
 			# Reservation can't be short notice if the user is configuring the tool themselves.
 			if reservation.self_configuration:
 				reservation.short_notice = False
+
+			# Configuration can change the self_configuration flag which affects short_notice,
+			# so re-run the policy check once more with the final reservation state before saving.
+			policy_problems, overridable = check_policy_to_save_reservation(request, None, reservation, user, explicit_policy_override)
+			if policy_problems:
+				messages.error(request, " ".join(policy_problems))
+				return redirect(reverse('sequential_tool_schedule'))
 		else:
 			res_conf = []
-
-		reservation.created = timezone.now()
-		reservation.updated = timezone.now()
-
-		policy_problems, overridable = check_policy_to_save_reservation(request, None, reservation, user, explicit_policy_override)
-
-		if policy_problems:
-			messages.error(request, " ".join(policy_problems))
-			return redirect(request.META.get('HTTP_REFERER', 'sequential_tool_schedule'))
 
 		reservation.save()
 
@@ -2536,8 +2548,8 @@ def book_sequential_tool_slot(request):
 			request,
 			"Successful reservation for " + str(tool.name) + " on " + start_local.strftime('%A, %B %d, %Y at %I:%M %p')
 		)
-		return redirect('sequential_tool_schedule')
+		return redirect(reverse('sequential_tool_schedule'))
 	except Exception as e:
 		logger.exception(str(e))
 		messages.error(request, "A problem occurred while creating your reservation: " + str(e))
-		return redirect('sequential_tool_schedule')
+		return redirect(reverse('sequential_tool_schedule'))

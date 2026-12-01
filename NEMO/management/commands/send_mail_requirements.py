@@ -34,7 +34,7 @@ class Command(BaseCommand):
 						f"Our records indicate that your requirement '{getattr(record.requirement, 'name', record.requirement)}' is currently '{status_message.get(record.status, record.status)}'. "
 						f"Please complete it at your earliest convenience."
 						f"{f'<br><br>You can find more information and access the necessary resources here: {resource_link}.' if resource_link else ''}"
-						f"If this requirement is no longer relevant to your interests please reach out to a contact for related requested services to let them know to cancel the request."
+						f" If this requirement is no longer relevant to your interests please reach out to a contact for related requested services to let them know to cancel the request."
 						"<br><br>Best regards,<br>LEO Help Team"
 					)
 					if record.user.is_active:
@@ -73,7 +73,7 @@ class Command(BaseCommand):
 				message_text = (
 					f"Dear {getattr(record.user, 'first_name', record.user)} {getattr(record.user, 'last_name', record.user)},<br><br>"
 					f"This is a reminder that your requirement '{requirement_name}' will expire in {days_until_expiration} day{'s' if days_until_expiration != 1 else ''} "
-					f"on {record.expires_on.strftime('%B %d, %Y')}.<br><br>"
+					f" on {record.expires_on.strftime('%B %d, %Y')}.<br><br>"
 					f"Please ensure you complete the retraining before the expiration date to maintain your qualification."
 				)
 				
