@@ -2500,7 +2500,7 @@ def book_sequential_tool_slot(request):
 		policy_problems, overridable = check_policy_to_save_reservation(request, None, reservation, user, explicit_policy_override)
 
 		if policy_problems:
-			messages.error(request, " ".join(policy_problems))
+			messages.error(request, mark_safe(" ".join(policy_problems)), extra_tags="danger")
 			return redirect(reverse('sequential_tool_schedule'))
 
 		# If this tool requires configuration and the user hasn't submitted configuration
@@ -2523,7 +2523,7 @@ def book_sequential_tool_slot(request):
 			# so re-run the policy check once more with the final reservation state before saving.
 			policy_problems, overridable = check_policy_to_save_reservation(request, None, reservation, user, explicit_policy_override)
 			if policy_problems:
-				messages.error(request, " ".join(policy_problems))
+				messages.error(request, mark_safe(" ".join(policy_problems)), extra_tags="danger")
 				return redirect(reverse('sequential_tool_schedule'))
 		else:
 			res_conf = []
