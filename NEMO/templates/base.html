@@ -154,8 +154,8 @@
 		</div>
 		<div class="navbar-collapse collapse" id="nemo-navigation" role="navigation">
                         <ul class="nav navbar-nav">
-								{% navigation_url 'sequential_tool_schedule' 'Reservation Search' %}
                                 <li><a href="{% url 'calendar' %}">Calendar</a></li>
+								{% navigation_url 'sequential_tool_schedule' 'Reservation Search' %}
                                 <li><a href="{% url 'tool_control' %}">Tool control</a></li>
                                 {% if user.physical_access_levels.all|length > 0 %}
                                 <li><a href="{% url 'new_area_access_customer' request.user.id %}">Area Access</a></li>
