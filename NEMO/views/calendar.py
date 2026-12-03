@@ -1916,84 +1916,86 @@ def sequential_tool_schedule(
 	limit=SEQUENTIAL_TOOL_SLOT_LIMIT,
 	offset=0,
 ):
-	if request is not None and hasattr(request, "GET"):
-		offset = max(0, int(request.GET.get("offset", offset)))
-
-		# JSON requests provide explicit start/end values and return only slot data.
-		if request.GET.get("json") == "1":
-			try:
-				tool = get_object_or_404(Tool, id=request.GET.get("tool"))
-				duration = timedelta(
-					minutes=int(request.GET.get("duration", 60))
-				)
-				start = parse_datetime(request.GET.get("start"))
-				end = parse_datetime(request.GET.get("end"))
-				if start is None or end is None:
-					raise ValueError("Invalid date range.")
-			except (TypeError, ValueError, Tool.DoesNotExist):
-				return JsonResponse(
-					{"error": "Invalid scheduling parameters."},
-					status=400,
-				)
-
-			current_timezone = timezone.get_current_timezone()
-			if timezone.is_naive(start):
-				start = timezone.make_aware(start, current_timezone)
-			if timezone.is_naive(end):
-				end = timezone.make_aware(end, current_timezone)
-
-			slots = []
-			accepted = 0
-			candidate = _round_to_hour(start)
+	# Handle AJAX "More options" requests.
+	if request is not None and hasattr(request, "GET") and request.GET.get("json") == "1":
+		try:
+			offset = max(0, int(request.GET.get("offset", offset)))
 			limit = max(1, int(request.GET.get("limit", limit)))
-			step = duration if duration <= timedelta(hours=2) else timedelta(hours=2)
+			tool = get_object_or_404(Tool, id=request.GET.get("tool"))
+			duration = timedelta(minutes=int(request.GET.get("duration", 60)))
+			start = parse_datetime(request.GET.get("start"))
+			end = parse_datetime(request.GET.get("end"))
 
-			qualification = ProbationaryQualifications.objects.filter(
-				user=request.user,
-				tool=tool,
-				disabled=False,
-			).first()
-			limited_access = bool(
-				qualification
-				and qualification.probationary_user
-				and not (
-					request.user.is_staff
-					and tool.core_id in request.user.core_ids.values_list("id", flat=True)
-				)
+			if duration <= timedelta(0):
+				raise ValueError("Duration must be greater than zero.")
+			if start is None or end is None:
+				raise ValueError("Invalid date range.")
+		except (TypeError, ValueError, Tool.DoesNotExist):
+			return JsonResponse(
+				{"error": "Invalid scheduling parameters."},
+				status=400,
 			)
 
-			if _can_use_sequential_slot(request.user, tool):
-				while candidate + duration <= end:
-					if (
-						_sequential_slot_allowed(candidate, duration, limited_access)
-						and _slot_is_available(tool, candidate, duration)
-					):
-						if accepted >= offset:
-							slots.append({
-								"start": candidate.isoformat(),
-								"end": (candidate + duration).isoformat(),
-							})
-							if len(slots) == limit + 1:
-								break
-						accepted += 1
-					candidate += step
+		local_timezone = timezone.get_current_timezone()
+		if timezone.is_naive(start):
+			start = timezone.make_aware(start, local_timezone)
+		if timezone.is_naive(end):
+			end = timezone.make_aware(end, local_timezone)
 
-			has_more = len(slots) > limit
-			slots = slots[:limit]
+		qualification = ProbationaryQualifications.objects.filter(
+			user=request.user,
+			tool=tool,
+			disabled=False,
+		).first()
+		limited_access = bool(
+			qualification
+			and qualification.probationary_user
+			and not (
+				request.user.is_staff
+				and tool.core_id
+				in request.user.core_ids.values_list("id", flat=True)
+			)
+		)
 
-			return JsonResponse({
-				"slots": slots,
-				"has_more": has_more,
-				"next_offset": offset + len(slots),
-			})
+		slots = []
+		accepted = 0
+		candidate = _round_to_hour(start)
+		step = duration if duration <= timedelta(hours=2) else timedelta(hours=2)
 
-	# Normal page request.
+		if _can_use_sequential_slot(request.user, tool):
+			while candidate + duration <= end:
+				if (
+					_sequential_slot_allowed(candidate, duration, limited_access)
+					and _slot_is_available(tool, candidate, duration)
+				):
+					if accepted >= offset:
+						slots.append({
+							"start": candidate.isoformat(),
+							"end": (candidate + duration).isoformat(),
+						})
+						if len(slots) == limit + 1:
+							break
+					accepted += 1
+
+				candidate += step
+
+		has_more = len(slots) > limit
+		slots = slots[:limit]
+
+		return JsonResponse({
+			"slots": slots,
+			"has_more": has_more,
+			"next_offset": offset + len(slots),
+		})
+
+	# Render the normal HTML search page.
 	form = SingleToolScheduleForm(request.GET or None, user=request.user)
 	available_slots = []
 	grid_days = []
 	errors = []
 	selected_tool = None
-	project = None
+	has_more = False
+	next_offset = 0
 
 	tools = form.fields["tool"].queryset
 	cat_tools = mark_safe(json.dumps([
@@ -2014,18 +2016,21 @@ def sequential_tool_schedule(
 			duration = timedelta(minutes=form.cleaned_data["duration"])
 
 			local_timezone = timezone.get_current_timezone()
+			offset = max(0, int(request.GET.get("offset", 0)))
 
-			start = local_timezone.localize(
+			start = timezone.make_aware(
 				datetime.datetime.combine(
 					form.cleaned_data["start_date"],
 					datetime.time(8, 0),
-				)
+				),
+				local_timezone,
 			)
-			end = local_timezone.localize(
+			end = timezone.make_aware(
 				datetime.datetime.combine(
 					form.cleaned_data["end_date"],
 					datetime.time(18, 0),
-				)
+				),
+				local_timezone,
 			)
 
 			qualification = ProbationaryQualifications.objects.filter(
@@ -2064,7 +2069,9 @@ def sequential_tool_schedule(
 					):
 						if accepted >= offset:
 							slots.append({
-								"start": candidate.strftime("%m/%d/%Y %I:%M %p"),
+								"start": candidate.strftime(
+									"%m/%d/%Y %I:%M %p"
+								),
 								"end": (candidate + duration).strftime(
 									"%m/%d/%Y %I:%M %p"
 								),
@@ -2080,27 +2087,29 @@ def sequential_tool_schedule(
 
 			has_more = len(slots) > SEQUENTIAL_TOOL_SLOT_LIMIT
 			available_slots = slots[:SEQUENTIAL_TOOL_SLOT_LIMIT]
+			next_offset = offset + len(available_slots)
 
 			day = form.cleaned_data["start_date"]
 			while day <= form.cleaned_data["end_date"]:
+				next_day = day + timedelta(days=1)
 				day_events = []
+
+				day_start = timezone.make_aware(
+					datetime.datetime.combine(day, datetime.time(0, 0)),
+					local_timezone,
+				)
+				day_end = timezone.make_aware(
+					datetime.datetime.combine(next_day, datetime.time(0, 0)),
+					local_timezone,
+				)
 
 				tool_reservations = Reservation.objects.filter(
 					tool=selected_tool,
 					cancelled=False,
 					missed=False,
 					shortened=False,
-					start__lt=timezone.make_aware(
-						datetime.datetime.combine(
-							day + timedelta(days=1),
-							datetime.time(0, 0),
-						),
-						local_timezone,
-					),
-					end__gt=timezone.make_aware(
-						datetime.datetime.combine(day, datetime.time(0, 0)),
-						local_timezone,
-					),
+					start__lt=day_end,
+					end__gt=day_start,
 				)
 
 				for reservation in tool_reservations:
@@ -2113,17 +2122,8 @@ def sequential_tool_schedule(
 				outages = ScheduledOutage.objects.filter(
 					Q(tool=selected_tool)
 					| Q(resource__fully_dependent_tools=selected_tool),
-					start__lt=timezone.make_aware(
-						datetime.datetime.combine(
-							day + timedelta(days=1),
-							datetime.time(0, 0),
-						),
-						local_timezone,
-					),
-					end__gt=timezone.make_aware(
-						datetime.datetime.combine(day, datetime.time(0, 0)),
-						local_timezone,
-					),
+					start__lt=day_end,
+					end__gt=day_start,
 				)
 
 				for outage in outages:
@@ -2138,17 +2138,8 @@ def sequential_tool_schedule(
 					cancelled=False,
 					missed=False,
 					shortened=False,
-					start__lt=timezone.make_aware(
-						datetime.datetime.combine(
-							day + timedelta(days=1),
-							datetime.time(0, 0),
-						),
-						local_timezone,
-					),
-					end__gt=timezone.make_aware(
-						datetime.datetime.combine(day, datetime.time(0, 0)),
-						local_timezone,
-					),
+					start__lt=day_end,
+					end__gt=day_start,
 				).exclude(tool=selected_tool)
 
 				for reservation in user_reservations:
@@ -2166,7 +2157,7 @@ def sequential_tool_schedule(
 						day,
 					),
 				})
-				day += timedelta(days=1)
+				day = next_day
 
 	dictionary = {
 		"form": form,
@@ -2175,8 +2166,8 @@ def sequential_tool_schedule(
 		"grid_days": grid_days,
 		"errors": errors,
 		"cat_tools": cat_tools,
-		"has_more": locals().get("has_more", False),
-		"next_offset": offset + len(available_slots),
+		"has_more": has_more,
+		"next_offset": next_offset,
 	}
 
 	return render(
