@@ -1936,11 +1936,12 @@ def sequential_tool_schedule(
 				status=400,
 			)
 
-		local_timezone = timezone.get_current_timezone()
+		local_timezone = pytz.timezone(settings.TIME_ZONE)
+
 		if timezone.is_naive(start):
-			start = timezone.make_aware(start, local_timezone)
+			start = local_timezone.localize(start)
 		if timezone.is_naive(end):
-			end = timezone.make_aware(end, local_timezone)
+			end = local_timezone.localize(end)
 
 		qualification = ProbationaryQualifications.objects.filter(
 			user=request.user,
@@ -2015,22 +2016,20 @@ def sequential_tool_schedule(
 			project = form.cleaned_data["project"]
 			duration = timedelta(minutes=form.cleaned_data["duration"])
 
-			local_timezone = timezone.get_current_timezone()
+			local_timezone = pytz.timezone(settings.TIME_ZONE)
 			offset = max(0, int(request.GET.get("offset", 0)))
 
-			start = timezone.make_aware(
+			start = local_timezone.localize(
 				datetime.datetime.combine(
 					form.cleaned_data["start_date"],
 					datetime.time(8, 0),
-				),
-				local_timezone,
+				)
 			)
-			end = timezone.make_aware(
+			end = local_timezone.localize(
 				datetime.datetime.combine(
 					form.cleaned_data["end_date"],
 					datetime.time(18, 0),
-				),
-				local_timezone,
+				)
 			)
 
 			qualification = ProbationaryQualifications.objects.filter(
@@ -2094,13 +2093,11 @@ def sequential_tool_schedule(
 				next_day = day + timedelta(days=1)
 				day_events = []
 
-				day_start = timezone.make_aware(
-					datetime.datetime.combine(day, datetime.time(0, 0)),
-					local_timezone,
+				day_start = local_timezone.localize(
+					datetime.datetime.combine(day, datetime.time(0, 0))
 				)
-				day_end = timezone.make_aware(
-					datetime.datetime.combine(next_day, datetime.time(0, 0)),
-					local_timezone,
+				day_end = local_timezone.localize(
+					datetime.datetime.combine(next_day, datetime.time(0, 0))
 				)
 
 				tool_reservations = Reservation.objects.filter(
