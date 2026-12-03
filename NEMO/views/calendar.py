@@ -45,6 +45,72 @@ from NEMO.widgets.tool_tree import ToolTree
 
 
 TRAINING_SESSION_DEFAULT_DURATION = 120
+SEQUENTIAL_TOOL_SLOT_LIMIT = 6
+
+def _can_use_sequential_slot(user, tool):
+	qualification = ProbationaryQualifications.objects.filter(
+		user=user,
+		tool=tool,
+		disabled=False,
+	).first()
+
+	if user.is_staff:
+		user_core_ids = user.core_ids.values_list("id", flat=True)
+		if tool.core_id in user_core_ids:
+			return True
+		if qualification:
+			return not qualification.probationary_user
+		return False
+
+	return bool(qualification and not qualification.disabled)
+
+def _sequential_slot_allowed(candidate, duration, limited_access):
+	if not limited_access:
+		return True
+
+	if candidate.weekday() > 4:
+		return False
+
+	timezone_name = timezone.get_current_timezone()
+	local_candidate = candidate.astimezone(timezone_name)
+	local_end = (candidate + duration).astimezone(timezone_name)
+
+	start_limit = local_candidate.replace(hour=8, minute=0, second=0, microsecond=0)
+	end_limit = local_candidate.replace(hour=17, minute=0, second=0, microsecond=0)
+
+	return local_candidate >= start_limit and local_end <= end_limit
+
+def _round_to_hour(value):
+	if value.minute or value.second or value.microsecond:
+		return value.replace(
+			minute=0,
+			second=0,
+			microsecond=0,
+		) + timedelta(hours=1)
+	return value.replace(second=0, microsecond=0)
+
+def _slot_is_available(tool, candidate, duration):
+	candidate_end = candidate + duration
+
+	reservations = Reservation.objects.filter(
+		tool=tool,
+		cancelled=False,
+		missed=False,
+		shortened=False,
+		start__lt=candidate_end,
+		end__gt=candidate,
+	)
+
+	if reservations.exists():
+		return False
+
+	outages = ScheduledOutage.objects.filter(
+		Q(tool=tool) | Q(resource__fully_dependent_tools=tool),
+		start__lt=candidate_end,
+		end__gt=candidate,
+	)
+
+	return not outages.exists()
 
 @login_required
 @require_GET
@@ -1840,131 +1906,284 @@ def _build_grid_day_events(events, local_tz, day_date):
 
 
 @login_required
-def sequential_tool_schedule(request):
-	""" Present a single-tool, date-range reservation search for all users (staff and non-staff). """
-	form = SingleToolScheduleForm(user=request.user)
+def sequential_tool_schedule(
+	request=None,
+	tool=None,
+	user=None,
+	start=None,
+	end=None,
+	duration=None,
+	limit=SEQUENTIAL_TOOL_SLOT_LIMIT,
+	offset=0,
+):
+	if request is not None and hasattr(request, "GET"):
+		offset = max(0, int(request.GET.get("offset", offset)))
+
+		# JSON requests provide explicit start/end values and return only slot data.
+		if request.GET.get("json") == "1":
+			try:
+				tool = get_object_or_404(Tool, id=request.GET.get("tool"))
+				duration = timedelta(
+					minutes=int(request.GET.get("duration", 60))
+				)
+				start = parse_datetime(request.GET.get("start"))
+				end = parse_datetime(request.GET.get("end"))
+				if start is None or end is None:
+					raise ValueError("Invalid date range.")
+			except (TypeError, ValueError, Tool.DoesNotExist):
+				return JsonResponse(
+					{"error": "Invalid scheduling parameters."},
+					status=400,
+				)
+
+			current_timezone = timezone.get_current_timezone()
+			if timezone.is_naive(start):
+				start = timezone.make_aware(start, current_timezone)
+			if timezone.is_naive(end):
+				end = timezone.make_aware(end, current_timezone)
+
+			slots = []
+			accepted = 0
+			candidate = _round_to_hour(start)
+			limit = max(1, int(request.GET.get("limit", limit)))
+			step = duration if duration <= timedelta(hours=2) else timedelta(hours=2)
+
+			qualification = ProbationaryQualifications.objects.filter(
+				user=request.user,
+				tool=tool,
+				disabled=False,
+			).first()
+			limited_access = bool(
+				qualification
+				and qualification.probationary_user
+				and not (
+					request.user.is_staff
+					and tool.core_id in request.user.core_ids.values_list("id", flat=True)
+				)
+			)
+
+			if _can_use_sequential_slot(request.user, tool):
+				while candidate + duration <= end:
+					if (
+						_sequential_slot_allowed(candidate, duration, limited_access)
+						and _slot_is_available(tool, candidate, duration)
+					):
+						if accepted >= offset:
+							slots.append({
+								"start": candidate.isoformat(),
+								"end": (candidate + duration).isoformat(),
+							})
+							if len(slots) == limit + 1:
+								break
+						accepted += 1
+					candidate += step
+
+			has_more = len(slots) > limit
+			slots = slots[:limit]
+
+			return JsonResponse({
+				"slots": slots,
+				"has_more": has_more,
+				"next_offset": offset + len(slots),
+			})
+
+	# Normal page request.
+	form = SingleToolScheduleForm(request.GET or None, user=request.user)
 	available_slots = []
-	selected_tool = None
-	errors = []
 	grid_days = []
+	errors = []
+	selected_tool = None
+	project = None
 
-	tools_qs = Tool.objects.filter(visible=True).order_by('category', 'name')
-	if not request.user.is_staff:
-		qualified_tool_ids = ProbationaryQualifications.objects.filter(user=request.user, disabled=False).values_list('tool_id', flat=True)
-		tools_qs = tools_qs.filter(id__in=qualified_tool_ids)
+	tools = form.fields["tool"].queryset
+	cat_tools = mark_safe(json.dumps([
+		{"name": f"{tool.category}/{tool.name}", "id": tool.id}
+		for tool in tools
+	]))
 
-	# create searchable names for tools that include the category, for the autocomplete box
-	categorized_tools = "["
-	for t in tools_qs:
-		categorized_tools += '{{"name":"{0}", "id":{1}}},'.format(escape(str(t.category)) + "/" + escape(str(t.name)), t.id)
-	categorized_tools = categorized_tools.rstrip(",") + "]"
-	categorized_tools = mark_safe(categorized_tools)
+	if request.GET:
+		if not form.is_valid():
+			errors = [
+				error
+				for field_errors in form.errors.values()
+				for error in field_errors
+			]
+		else:
+			selected_tool = form.cleaned_data["tool"]
+			project = form.cleaned_data["project"]
+			duration = timedelta(minutes=form.cleaned_data["duration"])
 
-	if request.GET.get("tool"):
-		form = SingleToolScheduleForm(request.GET, user=request.user)
-		if form.is_valid():
-			selected_tool = form.cleaned_data['tool']
-			project = form.cleaned_data['project']
-			duration = form.cleaned_data['duration']
-			start_date = form.cleaned_data['start_date']
-			end_date = form.cleaned_data['end_date']
+			local_timezone = timezone.get_current_timezone()
 
-			# Make sure a non-staff user didn't request a tool they're not qualified for.
-			if not request.user.is_staff and not tools_qs.filter(id=selected_tool.id).exists():
-				errors.append("You are not qualified to use this tool.")
-			else:
-				local_tz = pytz.timezone(settings.TIME_ZONE)
-				window_start = local_tz.localize(datetime.datetime.combine(start_date, datetime.time(0, 0, 0)))
-				window_end = local_tz.localize(datetime.datetime.combine(end_date, datetime.time(23, 59, 59)))
-				window_start = max(window_start, timezone.now())
+			start = local_timezone.localize(
+				datetime.datetime.combine(
+					form.cleaned_data["start_date"],
+					datetime.time(8, 0),
+				)
+			)
+			end = local_timezone.localize(
+				datetime.datetime.combine(
+					form.cleaned_data["end_date"],
+					datetime.time(18, 0),
+				)
+			)
+
+			qualification = ProbationaryQualifications.objects.filter(
+				user=request.user,
+				tool=selected_tool,
+				disabled=False,
+			).first()
+			limited_access = bool(
+				qualification
+				and qualification.probationary_user
+				and not (
+					request.user.is_staff
+					and selected_tool.core_id
+					in request.user.core_ids.values_list("id", flat=True)
+				)
+			)
+
+			slots = []
+			accepted = 0
+			candidate = _round_to_hour(start)
+			step = duration if duration <= timedelta(hours=2) else timedelta(hours=2)
+
+			if _can_use_sequential_slot(request.user, selected_tool):
+				while candidate + duration <= end:
+					if (
+						_sequential_slot_allowed(
+							candidate,
+							duration,
+							limited_access,
+						)
+						and _slot_is_available(
+							selected_tool,
+							candidate,
+							duration,
+						)
+					):
+						if accepted >= offset:
+							slots.append({
+								"start": candidate.strftime("%m/%d/%Y %I:%M %p"),
+								"end": (candidate + duration).strftime(
+									"%m/%d/%Y %I:%M %p"
+								),
+								"start_full": candidate,
+								"end_full": candidate + duration,
+								"tool_id": selected_tool.id,
+								"project_id": project.id,
+							})
+							if len(slots) == SEQUENTIAL_TOOL_SLOT_LIMIT + 1:
+								break
+						accepted += 1
+					candidate += step
+
+			has_more = len(slots) > SEQUENTIAL_TOOL_SLOT_LIMIT
+			available_slots = slots[:SEQUENTIAL_TOOL_SLOT_LIMIT]
+
+			day = form.cleaned_data["start_date"]
+			while day <= form.cleaned_data["end_date"]:
+				day_events = []
 
 				tool_reservations = Reservation.objects.filter(
 					tool=selected_tool,
 					cancelled=False,
 					missed=False,
 					shortened=False,
-					end__gte=window_start,
-					start__lte=window_end,
+					start__lt=timezone.make_aware(
+						datetime.datetime.combine(
+							day + timedelta(days=1),
+							datetime.time(0, 0),
+						),
+						local_timezone,
+					),
+					end__gt=timezone.make_aware(
+						datetime.datetime.combine(day, datetime.time(0, 0)),
+						local_timezone,
+					),
 				)
-				tool_busy = [
-					{"start": ensure_datetime(r.start), "end": ensure_datetime(r.end)}
-					for r in tool_reservations
-				]
+
+				for reservation in tool_reservations:
+					day_events.append({
+						"css_class": "grid-tool-busy",
+						"start": reservation.start,
+						"end": reservation.end,
+					})
 
 				outages = ScheduledOutage.objects.filter(
-					Q(tool=selected_tool) | Q(resource__fully_dependent_tools__in=[selected_tool])
+					Q(tool=selected_tool)
+					| Q(resource__fully_dependent_tools=selected_tool),
+					start__lt=timezone.make_aware(
+						datetime.datetime.combine(
+							day + timedelta(days=1),
+							datetime.time(0, 0),
+						),
+						local_timezone,
+					),
+					end__gt=timezone.make_aware(
+						datetime.datetime.combine(day, datetime.time(0, 0)),
+						local_timezone,
+					),
 				)
-				outages = outages.exclude(start__lt=window_start, end__lt=window_start)
-				outages = outages.exclude(start__gt=window_end, end__gt=window_end)
-				outage_events = [
-					{"start": ensure_datetime(o.start), "end": ensure_datetime(o.end)}
-					for o in outages
-				]
 
-				# The user's other active reservations (for other tools) within the same window, for the grid overlay.
-				other_reservations = Reservation.objects.filter(
+				for outage in outages:
+					day_events.append({
+						"css_class": "grid-outage",
+						"start": outage.start,
+						"end": outage.end,
+					})
+
+				user_reservations = Reservation.objects.filter(
 					user=request.user,
 					cancelled=False,
 					missed=False,
 					shortened=False,
-					end__gte=window_start,
-					start__lte=window_end,
+					start__lt=timezone.make_aware(
+						datetime.datetime.combine(
+							day + timedelta(days=1),
+							datetime.time(0, 0),
+						),
+						local_timezone,
+					),
+					end__gt=timezone.make_aware(
+						datetime.datetime.combine(day, datetime.time(0, 0)),
+						local_timezone,
+					),
 				).exclude(tool=selected_tool)
-				other_reservation_events = [
-					{"start": ensure_datetime(r.start), "end": ensure_datetime(r.end)}
-					for r in other_reservations
-				]
 
-				enforce_business_hours = not request.user.is_staff
-				slots = find_available_slots(
-					[tool_busy + outage_events], duration, window_start, window_end, max_results=10,
-					tool_id=selected_tool.id, enforce_business_hours=enforce_business_hours,
-				)
-				available_slots = [
-					{
-						"start": timezone.localtime(s, local_tz).strftime("%m/%d/%Y %I:%M %p"),
-						"end": timezone.localtime(e, local_tz).strftime("%m/%d/%Y %I:%M %p"),
-						"start_full": timezone.localtime(s, local_tz),
-						"end_full": timezone.localtime(e, local_tz),
-						"tool_id": selected_tool.id,
-						"project_id": project.id,
-					}
-					for s, e, t in slots
-				]
-				if not available_slots:
-					errors.append("No available time slots were found for " + str(selected_tool.name) + " within the requested date range.")
-
-				# Build the read-only mini-calendar grid: one column per day in the requested range.
-				combined_events = (
-					[{"start": e["start"], "end": e["end"], "css_class": "grid-tool-busy"} for e in tool_busy]
-					+ [{"start": e["start"], "end": e["end"], "css_class": "grid-outage"} for e in outage_events]
-					+ [{"start": e["start"], "end": e["end"], "css_class": "grid-other-reservation"} for e in other_reservation_events]
-				)
-
-				day_cursor = start_date
-				while day_cursor <= end_date:
-					grid_days.append({
-						"date": day_cursor,
-						"events": _build_grid_day_events(combined_events, local_tz, day_cursor),
+				for reservation in user_reservations:
+					day_events.append({
+						"css_class": "grid-other-reservation",
+						"start": reservation.start,
+						"end": reservation.end,
 					})
-					day_cursor += timedelta(days=1)
-		else:
-			for field_name, field_errors in form.errors.items():
-				label = form.fields[field_name].label if field_name in form.fields else field_name
-				for err in field_errors:
-					errors.append(label + ": " + err)
 
-	return render(request, "calendar/sequential_tool_schedule.html", {
+				grid_days.append({
+					"date": day,
+					"events": _build_grid_day_events(
+						day_events,
+						local_timezone,
+						day,
+					),
+				})
+				day += timedelta(days=1)
+
+	dictionary = {
 		"form": form,
-		"cat_tools": categorized_tools,
-		"available_slots": available_slots,
 		"selected_tool": selected_tool,
-		"errors": errors,
+		"available_slots": available_slots,
 		"grid_days": grid_days,
-		"grid_window_start_hour": GRID_WINDOW_START_HOUR,
-		"grid_window_end_hour": GRID_WINDOW_END_HOUR,
-	})
+		"errors": errors,
+		"cat_tools": cat_tools,
+		"has_more": locals().get("has_more", False),
+		"next_offset": offset + len(available_slots),
+	}
 
+	return render(
+		request,
+		"calendar/sequential_tool_schedule.html",
+		dictionary,
+	)
 
 
 @staff_member_required(login_url=None)
