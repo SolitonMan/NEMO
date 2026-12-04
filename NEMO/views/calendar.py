@@ -56,7 +56,7 @@ def _can_use_sequential_slot(user, tool):
 
 	if user.is_staff:
 		user_core_ids = user.core_ids.values_list("id", flat=True)
-		if tool.core_id in user_core_ids:
+		if tool.core_id.id in user_core_ids:
 			return True
 		if qualification:
 			return not qualification.probationary_user
@@ -1953,7 +1953,7 @@ def sequential_tool_schedule(
 			and qualification.probationary_user
 			and not (
 				request.user.is_staff
-				and tool.core_id
+				and tool.core_id.id
 				in request.user.core_ids.values_list("id", flat=True)
 			)
 		)
@@ -2042,7 +2042,7 @@ def sequential_tool_schedule(
 				and qualification.probationary_user
 				and not (
 					request.user.is_staff
-					and selected_tool.core_id
+					and selected_tool.core_id.id
 					in request.user.core_ids.values_list("id", flat=True)
 				)
 			)
