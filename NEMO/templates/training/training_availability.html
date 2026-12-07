@@ -206,6 +206,9 @@
 	const PIXELS_PER_MINUTE = 1152 / 1440;
 
 	let slots = JSON.parse(document.getElementById("existing-slots").textContent);
+	if (!Array.isArray(slots)) {
+		slots = [];
+	}
 	let dragging = null;
 
 	function changeTool(toolId) {

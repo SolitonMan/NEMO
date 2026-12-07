@@ -146,7 +146,7 @@ def training_availability(request):
 	return render(request, "training/training_availability.html", {
 		"tools": tools,
 		"selected_tool": tool,
-		"existing_slots": json.dumps(slots),
+		"existing_slots": slots,
 		"start_date": first.start_date if first else None,
 		"end_date": first.end_date if first else None,
 	})
