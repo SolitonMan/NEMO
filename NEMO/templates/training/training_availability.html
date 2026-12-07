@@ -1,0 +1,384 @@
+{% extends "base.html" %}
+{% load static %}
+
+{% block title %}Training Availability{% endblock %}
+
+{% block content %}
+<a class="sr-only sr-only-focusable" href="#availability-content">Skip to availability editor</a>
+
+<div id="availability-content" class="container-fluid">
+	<h1>Training Availability</h1>
+
+	{% if messages %}
+		{% for message in messages %}
+			<div class="alert {% if message.tags == 'error' %}alert-danger{% else %}alert-success{% endif %}" role="alert">
+				{{ message }}
+			</div>
+		{% endfor %}
+	{% endif %}
+
+	<div class="form-inline" style="margin-bottom:20px">
+		<label for="tool-select"><strong>Tool</strong></label>
+		<select id="tool-select" class="form-control" style="margin-left:10px" onchange="changeTool(this.value)">
+			<option value="">Select a tool</option>
+			{% for tool in tools %}
+				<option value="{{ tool.id }}" {% if selected_tool.id == tool.id %}selected{% endif %}>{{ tool }}</option>
+			{% endfor %}
+		</select>
+	</div>
+
+	{% if selected_tool %}
+		<form id="availability-form" method="post" action="{% url 'save_training_availability' %}">
+			{% csrf_token %}
+			<input type="hidden" name="tool" value="{{ selected_tool.id }}">
+			<input type="hidden" name="slots" id="slots-input">
+
+			<div class="form-inline" style="margin-bottom:15px">
+				<label for="start-date">Start date</label>
+				<input type="date" id="start-date" name="start_date" class="form-control" value="{{ start_date|date:'Y-m-d' }}">
+				<label for="end-date" style="margin-left:15px">End date</label>
+				<input type="date" id="end-date" name="end_date" class="form-control" value="{{ end_date|date:'Y-m-d' }}">
+				<span class="help-block">Leave dates blank for an indefinite schedule.</span>
+			</div>
+
+			<fieldset>
+				<legend>Quick add with keyboard</legend>
+				<div class="form-inline">
+					<label for="quick-weekday">Day</label>
+					<select id="quick-weekday" class="form-control">
+						<option value="0">Monday</option>
+						<option value="1">Tuesday</option>
+						<option value="2">Wednesday</option>
+						<option value="3">Thursday</option>
+						<option value="4">Friday</option>
+						<option value="5">Saturday</option>
+						<option value="6">Sunday</option>
+					</select>
+
+					<label for="quick-start" style="margin-left:10px">Start</label>
+					<input type="time" id="quick-start" class="form-control" step="1800" value="09:00">
+
+					<label for="quick-end" style="margin-left:10px">End</label>
+					<input type="time" id="quick-end" class="form-control" step="1800" value="10:00">
+
+					<button type="button" class="btn btn-primary" onclick="quickAdd()">Add</button>
+				</div>
+			</fieldset>
+
+			<div id="schedule-status" class="alert alert-danger" role="alert" aria-live="polite" style="display:none"></div>
+
+			<div class="schedule-scroll" tabindex="0" aria-label="Weekly training availability editor">
+				<div class="schedule-grid">
+					<div class="time-column">
+						{% for hour in "0"|make_list %}{% endfor %}
+					</div>
+					{% for day in "Monday Tuesday Wednesday Thursday Friday Saturday Sunday"|split:" " %}
+						<div class="day-column" data-weekday="{{ forloop.counter0 }}" role="button" tabindex="0"
+						     aria-label="Add {{ day }} availability"
+						     onkeydown="handleLaneKeydown(event, {{ forloop.counter0 }})">
+							<div class="day-heading">{{ day }}</div>
+						</div>
+					{% endfor %}
+				</div>
+			</div>
+
+			<button type="submit" class="btn btn-success" onclick="prepareSubmission()">Save availability</button>
+		</form>
+	{% endif %}
+</div>
+
+<style>
+	.schedule-scroll {
+		overflow-x: auto;
+		margin: 15px 0 20px;
+	}
+	.schedule-grid {
+		display: grid;
+		grid-template-columns: 70px repeat(7, minmax(120px, 1fr));
+		width: 910px;
+		border: 1px solid #ddd;
+	}
+	.time-column {
+		position: relative;
+		height: 1152px;
+		background: #f8f8f8;
+		border-right: 1px solid #bbb;
+	}
+	.day-column {
+		position: relative;
+		height: 1152px;
+		background:
+			repeating-linear-gradient(
+				to bottom,
+				transparent 0,
+				transparent 23px,
+				#e5e5e5 23px,
+				#e5e5e5 24px
+			);
+		border-right: 1px solid #ccc;
+		cursor: crosshair;
+		user-select: none;
+	}
+	.day-column:last-child {
+		border-right: 0;
+	}
+	.day-heading {
+		position: sticky;
+		top: 0;
+		z-index: 10;
+		height: 42px;
+		line-height: 42px;
+		text-align: center;
+		background: #fff;
+		border-bottom: 1px solid #bbb;
+	}
+	.time-label {
+		position: absolute;
+		right: 8px;
+		font-size: 12px;
+		color: #555;
+	}
+	.availability-slot {
+		position: absolute;
+		left: 4px;
+		right: 4px;
+		z-index: 5;
+		background: #337ab7;
+		border: 2px solid #245b89;
+		color: #fff;
+		border-radius: 3px;
+		padding: 3px;
+		font-size: 12px;
+		cursor: default;
+	}
+	.availability-slot button {
+		position: absolute;
+		top: 2px;
+		right: 2px;
+		width: 22px;
+		height: 22px;
+		padding: 0;
+		line-height: 18px;
+	}
+	.selection-preview {
+		position: absolute;
+		left: 4px;
+		right: 4px;
+		z-index: 6;
+		background: rgba(51, 122, 183, 0.35);
+		border: 2px dashed #245b89;
+		pointer-events: none;
+	}
+</style>
+
+{{ existing_slots|json_script:"existing-slots" }}
+
+<script>
+	const SNAP_MINUTES = 30;
+	const PIXELS_PER_MINUTE = 1152 / 1440;
+
+	let slots = JSON.parse(document.getElementById("existing-slots").textContent);
+	let dragging = null;
+
+	function changeTool(toolId) {
+		if (toolId) {
+			window.location = "{% url 'training_availability' %}?tool=" + encodeURIComponent(toolId);
+		} else {
+			window.location = "{% url 'training_availability' %}";
+		}
+	}
+
+	function minutesFromTime(value) {
+		const parts = value.split(":");
+		return (parseInt(parts[0], 10) * 60) + parseInt(parts[1], 10);
+	}
+
+	function timeFromMinutes(minutes) {
+		minutes = Math.max(0, Math.min(1440, minutes));
+		const hour = Math.floor(minutes / 60);
+		const minute = minutes % 60;
+		return String(hour).padStart(2, "0") + ":" + String(minute).padStart(2, "0");
+	}
+
+	function slotStart(slot) {
+		return minutesFromTime(slot.start);
+	}
+
+	function slotEnd(slot) {
+		return minutesFromTime(slot.end);
+	}
+
+	function overlaps(weekday, start, end) {
+		return slots.some(slot =>
+			slot.weekday == weekday &&
+			start < slotEnd(slot) &&
+			end > slotStart(slot)
+		);
+	}
+
+	function showStatus(message) {
+		const status = document.getElementById("schedule-status");
+		status.textContent = message;
+		status.style.display = "block";
+	}
+
+	function clearStatus() {
+		const status = document.getElementById("schedule-status");
+		status.textContent = "";
+		status.style.display = "none";
+	}
+
+	function render() {
+		document.querySelectorAll(".day-column").forEach(lane => {
+			lane.querySelectorAll(".availability-slot").forEach(slot => slot.remove());
+		});
+
+		slots.forEach((slot, index) => {
+			const lane = document.querySelector('.day-column[data-weekday="' + slot.weekday + '"]');
+			if (!lane) return;
+
+			const start = slotStart(slot);
+			const end = slotEnd(slot);
+			const element = document.createElement("div");
+			element.className = "availability-slot";
+			element.style.top = (start * PIXELS_PER_MINUTE) + "px";
+			element.style.height = ((end - start) * PIXELS_PER_MINUTE) + "px";
+			element.setAttribute("aria-label",
+				timeFromMinutes(start) + " to " + timeFromMinutes(end) + ". Remove availability.");
+
+			const remove = document.createElement("button");
+			remove.type = "button";
+			remove.className = "btn btn-xs btn-danger";
+			remove.setAttribute("aria-label", "Remove " + timeFromMinutes(start) + " to " + timeFromMinutes(end));
+			remove.innerHTML = "&times;";
+			remove.onclick = function(event) {
+				event.stopPropagation();
+				slots.splice(index, 1);
+				clearStatus();
+				render();
+			};
+			element.appendChild(document.createTextNode(timeFromMinutes(start) + " - " + timeFromMinutes(end)));
+			element.appendChild(remove);
+			lane.appendChild(element);
+		});
+	}
+
+	function snapPixelToMinutes(pixel) {
+		return Math.round((pixel / PIXELS_PER_MINUTE) / SNAP_MINUTES) * SNAP_MINUTES;
+	}
+
+	document.querySelectorAll(".day-column").forEach(lane => {
+		lane.addEventListener("pointerdown", event => {
+			if (event.target.closest(".availability-slot")) return;
+
+			const rect = lane.getBoundingRect();
+			const start = Math.max(0, Math.min(1440, snapPixelToMinutes(event.clientY - rect.top)));
+			if (start >= 1440) return;
+
+			dragging = {
+				weekday: parseInt(lane.dataset.weekday, 10),
+				start: start,
+				lane: lane,
+				preview: document.createElement("div")
+			};
+			dragging.preview.className = "selection-preview";
+			dragging.preview.style.top = (start * PIXELS_PER_MINUTE) + "px";
+			dragging.preview.style.height = (SNAP_MINUTES * PIXELS_PER_MINUTE) + "px";
+			lane.appendChild(dragging.preview);
+			lane.setPointerCapture(event.pointerId);
+		});
+
+		lane.addEventListener("pointermove", event => {
+			if (!dragging || dragging.lane !== lane) return;
+
+			const rect = lane.getBoundingRect();
+			let current = Math.max(0, Math.min(1440, snapPixelToMinutes(event.clientY - rect.top)));
+			if (current === dragging.start) current = Math.min(1440, current + SNAP_MINUTES);
+
+			const start = Math.min(dragging.start, current);
+			const end = Math.max(dragging.start, current);
+			dragging.preview.style.top = (start * PIXELS_PER_MINUTE) + "px";
+			dragging.preview.style.height = Math.max(
+				SNAP_MINUTES * PIXELS_PER_MINUTE,
+				(end - start) * PIXELS_PER_MINUTE
+			) + "px";
+			dragging.currentStart = start;
+			dragging.currentEnd = end;
+		});
+
+		lane.addEventListener("pointerup", event => {
+			if (!dragging || dragging.lane !== lane) return;
+
+			let start = dragging.currentStart ?? dragging.start;
+			let end = dragging.currentEnd ?? Math.min(1440, dragging.start + SNAP_MINUTES);
+			if (end <= start) [start, end] = [end, start];
+
+			dragging.preview.remove();
+			lane.releasePointerCapture(event.pointerId);
+
+			if (overlaps(dragging.weekday, start, end)) {
+				showStatus("This time overlaps existing availability. Remove the existing slot first.");
+			} else {
+				slots.push({
+					weekday: dragging.weekday,
+					start: timeFromMinutes(start),
+					end: timeFromMinutes(end)
+				});
+				slots.sort((a, b) => a.weekday - b.weekday || slotStart(a) - slotStart(b));
+				clearStatus();
+				render();
+			}
+			dragging = null;
+		});
+	});
+
+	function quickAdd() {
+		const weekday = parseInt(document.getElementById("quick-weekday").value, 10);
+		const startText = document.getElementById("quick-start").value;
+		const endText = document.getElementById("quick-end").value;
+		const start = minutesFromTime(startText);
+		const end = minutesFromTime(endText);
+
+		if (end <= start) {
+			showStatus("End time must be later than start time.");
+			return;
+		}
+		if (overlaps(weekday, start, end)) {
+			showStatus("This time overlaps existing availability. Remove the existing slot first.");
+			return;
+		}
+
+		slots.push({ weekday: weekday, start: startText, end: endText });
+		slots.sort((a, b) => a.weekday - b.weekday || slotStart(a) - slotStart(b));
+		clearStatus();
+		render();
+	}
+
+	function handleLaneKeydown(event, weekday) {
+		if (event.key === "Enter" || event.key === " ") {
+			event.preventEventDefault();
+			document.getElementById("quick-weekday").value = String(weekday);
+			document.getElementById("quick-start").focus();
+		}
+	}
+
+	function prepareSubmission() {
+		document.getElementById("slots-input").value = JSON.stringify(slots.map(slot => ({
+			weekday: slot.weekday,
+			start: slot.start,
+			end: slot.end
+		})));
+	}
+
+	const timeColumn = document.querySelector(".time-column");
+	for (let hour = 0; hour < 24; hour++) {
+		const label = document.createElement("div");
+		label.className = "time-label";
+		label.style.top = (hour * 48) + "px";
+		label.textContent = String(hour).padStart(2, "0") + ":00";
+		timeColumn.appendChild(label);
+	}
+
+	render();
+</script>
+{% endblock %}

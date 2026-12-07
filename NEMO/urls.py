@@ -119,6 +119,8 @@ urlpatterns = [
 	path('confirm_multi_user_training_schedule/', calendar.confirm_multi_user_training_schedule, name='confirm_multi_user_training_schedule'),
 	path('multi_user_training_entry/', calendar.multi_user_training_entry, name='multi_user_training_entry'),
 	path('multi_user_training_tool_entry/', calendar.multi_user_training_tool_entry, name='multi_user_training_tool_entry'),
+	path("training_availability/", training.training_availability, name="training_availability"),
+	path("training_availability/save/", training.save_training_availability, name="save_training_availability"),
 
 	# Requirements:
 	path('requirements/', requirements_admin.manage_requirements, name='manage_requirements'),

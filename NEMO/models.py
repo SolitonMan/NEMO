@@ -2456,5 +2456,24 @@ class TrainingAvailability(models.Model):
 		if self.start_date and self.end_date and self.end_date < self.start_date:
 			raise ValidationError({"end_date": "End date must not precede start date."})
 
+		overlaps = TrainingAvailability.objects.filter(
+			staff=self.staff,
+			tool=self.tool,
+			weekday=self.weekday,
+			start_time__lt=self.end_time,
+			end_time__gt=self.start_time,
+		).exclude(pk=self.pk)
+
+		for schedule in overlaps:
+			if self._date_ranges_overlap(schedule):
+				raise ValidationError("Availability times must not overlap.")
+
+	def _date_ranges_overlap(self, other):
+		if self.start_date and other.end_date and self.start_date > other.end_date:
+			return False
+		if self.end_date and other.start_date and self.end_date < other.start_date:
+			return False
+		return True
+
 	def __str__(self):
 		return f"{self.staff} - {self.tool} - {self.get_weekday_display()} {self.start_time}-{self.end_time}"
