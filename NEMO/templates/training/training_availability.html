@@ -72,13 +72,41 @@
 					<div class="time-column">
 						{% for hour in "0"|make_list %}{% endfor %}
 					</div>
-					{% for day in "Monday Tuesday Wednesday Thursday Friday Saturday Sunday"|split:" " %}
-						<div class="day-column" data-weekday="{{ forloop.counter0 }}" role="button" tabindex="0"
-						     aria-label="Add {{ day }} availability"
-						     onkeydown="handleLaneKeydown(event, {{ forloop.counter0 }})">
-							<div class="day-heading">{{ day }}</div>
-						</div>
-					{% endfor %}
+					<div class="day-column" data-weekday="0" role="button" tabindex="0"
+					     aria-label="Add Monday availability"
+					     onkeydown="handleLaneKeydown(event, 0)">
+						<div class="day-heading">Monday</div>
+					</div>
+					<div class="day-column" data-weekday="1" role="button" tabindex="0"
+					     aria-label="Add Tuesday availability"
+					     onkeydown="handleLaneKeydown(event, 1)">
+						<div class="day-heading">Tuesday</div>
+					</div>
+					<div class="day-column" data-weekday="2" role="button" tabindex="0"
+					     aria-label="Add Wednesday availability"
+					     onkeydown="handleLaneKeydown(event, 2)">
+						<div class="day-heading">Wednesday</div>
+					</div>
+					<div class="day-column" data-weekday="3" role="button" tabindex="0"
+					     aria-label="Add Thursday availability"
+					     onkeydown="handleLaneKeydown(event, 3)">
+						<div class="day-heading">Thursday</div>
+					</div>
+					<div class="day-column" data-weekday="4" role="button" tabindex="0"
+					     aria-label="Add Friday availability"
+					     onkeydown="handleLaneKeydown(event, 4)">
+						<div class="day-heading">Friday</div>
+					</div>
+					<div class="day-column" data-weekday="5" role="button" tabindex="0"
+					     aria-label="Add Saturday availability"
+					     onkeydown="handleLaneKeydown(event, 5)">
+						<div class="day-heading">Saturday</div>
+					</div>
+					<div class="day-column" data-weekday="6" role="button" tabindex="0"
+					     aria-label="Add Sunday availability"
+					     onkeydown="handleLaneKeydown(event, 6)">
+						<div class="day-heading">Sunday</div>
+					</div>
 				</div>
 			</div>
 
@@ -271,7 +299,7 @@
 		lane.addEventListener("pointerdown", event => {
 			if (event.target.closest(".availability-slot")) return;
 
-			const rect = lane.getBoundingRect();
+			const rect = lane.getBoundingClientRect();
 			const start = Math.max(0, Math.min(1440, snapPixelToMinutes(event.clientY - rect.top)));
 			if (start >= 1440) return;
 
@@ -291,7 +319,7 @@
 		lane.addEventListener("pointermove", event => {
 			if (!dragging || dragging.lane !== lane) return;
 
-			const rect = lane.getBoundingRect();
+			const rect = lane.getBoundingClientRect();
 			let current = Math.max(0, Math.min(1440, snapPixelToMinutes(event.clientY - rect.top)));
 			if (current === dragging.start) current = Math.min(1440, current + SNAP_MINUTES);
 
@@ -356,7 +384,7 @@
 
 	function handleLaneKeydown(event, weekday) {
 		if (event.key === "Enter" || event.key === " ") {
-			event.preventEventDefault();
+			event.preventDefault();
 			document.getElementById("quick-weekday").value = String(weekday);
 			document.getElementById("quick-start").focus();
 		}
