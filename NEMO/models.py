@@ -2408,3 +2408,53 @@ class UserServiceRequestAnswer(models.Model):
 				return self.answer_text
 		else:
 			return self.answer_text
+
+
+class TrainingAvailability(models.Model):
+	class Weekday(models.IntegerChoices):
+		MONDAY = 0, "Monday"
+		TUESDAY = 1, "Tuesday"
+		WEDNESDAY = 2, "Wednesday"
+		THURSDAY = 3, "Thursday"
+		FRIDAY = 4, "Friday"
+		SATURDAY = 5, "Saturday"
+		SUNDAY = 6, "Sunday"
+
+	staff = models.ForeignKey(
+		User,
+		on_delete=models.CASCADE,
+		related_name="training_availabilities",
+		limit_choices_to={"is_staff": True},
+	)
+	tool = models.ForeignKey(Tool, on_delete=models.CASCADE)
+	weekday = models.PositiveSmallIntegerField(choices=Weekday.choices)
+	start_time = models.TimeField()
+	end_time = models.TimeField()
+	start_date = models.DateField(null=True, blank=True)
+	end_date = models.DateField(null=True, blank=True)
+	created = models.DateTimeField(default=timezone.now)
+	updated = models.DateTimeField(null=True, blank=True)
+
+	class Meta:
+		ordering = ["weekday", "start_time"]
+		constraints = [
+			models.CheckConstraint(
+				condition=models.Q(end_time__gt=models.F("start_time")),
+				name="training_availability_end_after_start",
+			),
+		]
+
+	def clean(self):
+		super().clean()
+
+		if self.staff_id and not self.staff.is_staff:
+			raise ValidationError({"staff": "Only staff users can provide training availability."})
+
+		if self.start_time and self.end_time and self.end_time <= self.start_time:
+			raise ValidationError({"end_time": "End time must be later than start time."})
+
+		if self.start_date and self.end_date and self.end_date < self.start_date:
+			raise ValidationError({"end_date": "End date must not precede start date."})
+
+	def __str__(self):
+		return f"{self.staff} - {self.tool} - {self.get_weekday_display()} {self.start_time}-{self.end_time}"
