@@ -2114,6 +2114,8 @@ def sequential_tool_schedule(
 						"css_class": "grid-tool-busy",
 						"start": reservation.start,
 						"end": reservation.end,
+						"tool": reservation.tool,
+						"user": reservation.user,
 					})
 
 				outages = ScheduledOutage.objects.filter(
@@ -2128,6 +2130,8 @@ def sequential_tool_schedule(
 						"css_class": "grid-outage",
 						"start": outage.start,
 						"end": outage.end,
+						"tool": outage.tool,
+						"user": outage.creator,
 					})
 
 				user_reservations = Reservation.objects.filter(
@@ -2144,6 +2148,8 @@ def sequential_tool_schedule(
 						"css_class": "grid-other-reservation",
 						"start": reservation.start,
 						"end": reservation.end,
+						"tool": reservation.tool,
+						"user": reservation.user,
 					})
 
 				grid_days.append({

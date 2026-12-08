@@ -179,7 +179,7 @@ days you would like to use it. Available time slots within that range will be sh
 				<div class="schedule-grid-header">{{ day.date|date:"D" }}<br/>{{ day.date|date:"n/j" }}</div>
 				<div class="schedule-grid-column">
 					{% for event in day.events %}
-						<div class="schedule-grid-event {{ event.css_class }}" style="top: {{ event.top_pct }}%; height: {{ event.height_pct }}%;" title="{{ event.start_label }} - {{ event.end_label }}"></div>
+						<div class="schedule-grid-event {{ event.css_class }}" style="top: {{ event.top_pct }}%; height: {{ event.height_pct }}%; font-size: 8pt;" title="{{ event.tool }} {{ event.start_label }} - {{ event.end_label }}">{{ event.tool }} by {{ event.user }}</div>
 					{% endfor %}
 				</div>
 			</div>
