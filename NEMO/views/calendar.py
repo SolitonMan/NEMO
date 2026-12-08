@@ -1901,6 +1901,8 @@ def _build_grid_day_events(events, local_tz, day_date):
 			"height_pct": height_pct,
 			"start_label": ev_start.strftime("%I:%M %p").lstrip("0"),
 			"end_label": ev_end.strftime("%I:%M %p").lstrip("0"),
+			"tool": event["tool"],
+			"user": event["user"],
 		})
 	return day_events
 
