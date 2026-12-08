@@ -63,6 +63,41 @@
 	vertical-align: middle;
 	margin-right: 4px;
 }
+	.schedule-results-layout {
+		margin-top: 10px;
+	}
+
+	.schedule-results-scroll {
+		max-height: 402px;
+		overflow-y: auto;
+		border: 1px solid #ddd;
+	}
+
+		.schedule-results-scroll .table {
+			margin-bottom: 0;
+		}
+
+	.schedule-grid-wrapper {
+		height: 392px;
+		display: flex;
+		overflow: auto;
+		border: 1px solid #ddd;
+	}
+
+	.schedule-grid-day {
+		display: flex;
+		flex-direction: column;
+		min-width: 58px;
+		flex: 1 0 58px;
+	}
+
+	.schedule-grid-header {
+		height: 32px;
+	}
+
+	.schedule-grid-column {
+		height: 360px;
+	}
 </style>
 {% endblock %}
 {% block content %}
@@ -124,66 +159,73 @@ days you would like to use it. Available time slots within that range will be sh
 </form>
 
 <br/>
+{% if available_slots or grid_days %}
+	<div class="row schedule-results-layout">
+		{% if available_slots %}
+			<div class="{% if grid_days %}col-sm-4{% else %}col-sm-12{% endif %}">
+				<h3>Available Times for {{ selected_tool.name }}</h3>
+				<div class="schedule-results-scroll" tabindex="0" role="region" aria-label="Available reservation times">
+					<table class="table table-condensed table-striped">
+						<thead>
+							<tr>
+								<th>Start</th>
+								<th>End</th>
+								<th>Action</th>
+							</tr>
+						</thead>
+						<tbody>
+							{% for slot in available_slots %}
+								<tr>
+									<td>{{ slot.start_full|date:"l" }}, {{ slot.start }}</td>
+									<td>{{ slot.end_full|date:"l" }}, {{ slot.end }}</td>
+									<td>
+										<form method="post" action="{% url 'book_sequential_tool_slot' %}">
+											{% csrf_token %}
+											<input type="hidden" name="tool_id" value="{{ slot.tool_id }}">
+											<input type="hidden" name="project_id" value="{{ slot.project_id }}">
+											<input type="hidden" name="start" value="{{ slot.start }}">
+											<input type="hidden" name="end" value="{{ slot.end }}">
+											<button type="submit" class="btn btn-success btn-xs">Reserve</button>
+										</form>
+									</td>
+								</tr>
+							{% endfor %}
+						</tbody>
+					</table>
+				</div>
 
-{% if available_slots %}
-	<h3>Available Times for {{ selected_tool.name }}</h3>
-	<table class="table">
-		<thead>
-			<tr>
-				<th>Start</th>
-				<th>End</th>
-				<th>Action</th>
-			</tr>
-		</thead>
-		<tbody>
-		{% for slot in available_slots %}
-			<tr>
-				<td>{{ slot.start_full|date:"l" }}, {{ slot.start }}</td>
-				<td>{{ slot.end_full|date:"l" }}, {{ slot.end }}</td>
-				<td>
-					<form method="post" action="{% url 'book_sequential_tool_slot' %}">
-						{% csrf_token %}
-						<input type="hidden" name="tool_id" value="{{ slot.tool_id }}">
-						<input type="hidden" name="project_id" value="{{ slot.project_id }}">
-						<input type="hidden" name="start" value="{{ slot.start }}">
-						<input type="hidden" name="end" value="{{ slot.end }}">
-						<button type="submit" class="btn btn-success">Reserve</button>
-					</form>
-				</td>
-			</tr>
-		{% endfor %}
-		</tbody>
-	</table>
+				{% if has_more %}
+					<p>
+						<a class="btn btn-default" href="?tool={{ selected_tool.id }}&amp;project={{ form.project.value }}&amp;duration={{ form.duration.value }}&amp;start_date={{ form.start_date.value }}&amp;end_date={{ form.end_date.value }}&amp;offset={{ next_offset }}">
+							More options
+						</a>
+					</p>
+				{% endif %}
+			</div>
+		{% endif %}
 
-	{% if has_more %}
-		<p>
-			<a class="btn btn-default" href="?tool={{ selected_tool.id }}&amp;project={{ form.project.value }}&amp;duration={{ form.duration.value }}&amp;start_date={{ form.start_date.value }}&amp;end_date={{ form.end_date.value }}&amp;offset={{ next_offset }}">
-				More options
-			</a>
-		</p>
-	{% endif %}
-{% endif %}
-
-<br/>
-
-{% if grid_days %}
-	<h3>Schedule Overview for {{ selected_tool.name }} (6 AM - 6 PM)</h3>
-	<p>
-		<span class="grid-legend grid-tool-busy"></span> {{ selected_tool.name }} reservations/outages &nbsp;
-		<span class="grid-legend grid-outage"></span> Scheduled outages &nbsp;
-		<span class="grid-legend grid-other-reservation"></span> Your other reservations
-	</p>
-	<div class="schedule-grid-wrapper">
-		{% for day in grid_days %}
-			<div class="schedule-grid-day">
-				<div class="schedule-grid-header">{{ day.date|date:"D" }}<br/>{{ day.date|date:"n/j" }}</div>
-				<div class="schedule-grid-column">
-					{% for event in day.events %}
-						<div class="schedule-grid-event {{ event.css_class }}" style="top: {{ event.top_pct }}%; height: {{ event.height_pct }}%; font-size: 8pt;" title="{{ event.tool }} {{ event.start_label }} - {{ event.end_label }}">{{ event.tool }} by {{ event.user }}</div>
+		{% if grid_days %}
+			<div class="{% if available_slots %}col-sm-8{% else %}col-sm-12{% endif %}">
+				<h3>Schedule Overview for {{ selected_tool.name }} (6 AM - 6 PM)</h3>
+				<p>
+					<span class="grid-legend grid-tool-busy"></span> {{ selected_tool.name }} reservations/outages &nbsp;
+					<span class="grid-legend grid-outage"></span> Scheduled outages &nbsp;
+					<span class="grid-legend grid-other-reservation"></span> Your other reservations
+				</p>
+				<div class="schedule-grid-wrapper" tabindex="0" role="region" aria-label="Tool reservation schedule">
+					{% for day in grid_days %}
+						<div class="schedule-grid-day">
+							<div class="schedule-grid-header">{{ day.date|date:"D" }}<br/>{{ day.date|date:"n/j" }}</div>
+							<div class="schedule-grid-column">
+								{% for event in day.events %}
+									<div class="schedule-grid-event {{ event.css_class }}" style="top: {{ event.top_pct }}%; height: {{ event.height_pct }}%; font-size: 8pt;" title="{{ event.tool }} {{ event.start_label }} - {{ event.end_label }}">{{ event.tool }} by {{ event.user }}</div>
+								{% endfor %}
+							</div>
+						</div>
 					{% endfor %}
 				</div>
 			</div>
-		{% endfor %}
+		{% endif %}
 	</div>
 {% endif %}
 <script>
