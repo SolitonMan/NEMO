@@ -63,41 +63,55 @@
 	vertical-align: middle;
 	margin-right: 4px;
 }
-	.schedule-results-layout {
-		margin-top: 10px;
-	}
+.schedule-results-layout {
+	margin-top: 10px;
+}
 
-	.schedule-results-scroll {
-		max-height: 402px;
-		overflow-y: auto;
-		border: 1px solid #ddd;
-	}
+.schedule-results-scroll {
+	max-height: 402px;
+	overflow-y: auto;
+	border: 1px solid #ddd;
+}
 
-		.schedule-results-scroll .table {
-			margin-bottom: 0;
-		}
+.schedule-results-scroll .table {
+	margin-bottom: 0;
+}
 
-	.schedule-grid-wrapper {
-		height: 392px;
-		display: flex;
-		overflow: auto;
-		border: 1px solid #ddd;
-	}
+.schedule-grid-wrapper {
+	height: 392px;
+	display: flex;
+	overflow: auto;
+	border: 1px solid #ddd;
+}
 
-	.schedule-grid-day {
-		display: flex;
-		flex-direction: column;
-		min-width: 58px;
-		flex: 1 0 58px;
-	}
+.schedule-grid-day {
+	display: flex;
+	flex-direction: column;
+	min-width: 58px;
+	flex: 1 0 58px;
+}
 
-	.schedule-grid-header {
-		height: 32px;
-	}
+.schedule-grid-header {
+	height: 32px;
+}
 
-	.schedule-grid-column {
-		height: 360px;
-	}
+.schedule-grid-column {
+	height: 360px;
+}
+
+.schedule-grid-preview {
+	position: absolute;
+	left: 2px;
+	right: 2px;
+	z-index: 2;
+	border-radius: 3px;
+	background-color: rgba(93, 173, 226, 0.5);
+	pointer-events: none;
+}
+
+.available-slot-row {
+	cursor: default;
+}
 </style>
 {% endblock %}
 {% block content %}
@@ -175,7 +189,11 @@ days you would like to use it. Available time slots within that range will be sh
 						</thead>
 						<tbody>
 							{% for slot in available_slots %}
-								<tr>
+								<tr class="available-slot-row"
+									tabindex="0"
+									data-date="{{ slot.start_full|date:'Y-m-d' }}"
+									data-start="{{ slot.start_full|date:'Y-m-d H:i' }}"
+									data-end="{{ slot.end_full|date:'Y-m-d H:i' }}">
 									<td>{{ slot.start_full|date:"l" }}, {{ slot.start }}</td>
 									<td>{{ slot.end_full|date:"l" }}, {{ slot.end }}</td>
 									<td>
@@ -214,7 +232,7 @@ days you would like to use it. Available time slots within that range will be sh
 				</p>
 				<div class="schedule-grid-wrapper" tabindex="0" role="region" aria-label="Tool reservation schedule">
 					{% for day in grid_days %}
-						<div class="schedule-grid-day">
+						<div class="schedule-grid-day" data-date="{{ day.date|date:'Y-m-d' }}">
 							<div class="schedule-grid-header">{{ day.date|date:"D" }}<br/>{{ day.date|date:"n/j" }}</div>
 							<div class="schedule-grid-column">
 								{% for event in day.events %}
@@ -273,6 +291,79 @@ $(function() {
 
 	$('#id_start_date').on('change', clamp_end_date);
 	clamp_end_date();
+});
+</script>
+<script>
+$(function() {
+	function removeSlotPreview()
+	{
+		$('.schedule-grid-preview').remove();
+	}
+
+	function showSlotPreview(row)
+	{
+		removeSlotPreview();
+
+		var date = row.getAttribute('data-date');
+		var startValue = row.getAttribute('data-start');
+		var endValue = row.getAttribute('data-end');
+
+		if (!date || !startValue || !endValue)
+			return;
+
+		var startTime = startValue.split(' ')[1];
+		var endTime = endValue.split(' ')[1];
+
+		if (!startTime || !endTime)
+			return;
+
+		var startParts = startTime.split(':');
+		var endParts = endTime.split(':');
+		var startMinutes = (parseInt(startParts[0], 10) * 60) + parseInt(startParts[1], 10);
+		var endMinutes = (parseInt(endParts[0], 10) * 60) + parseInt(endParts[1], 10);
+
+		var gridStart = 6 * 60;
+		var gridEnd = 18 * 60;
+
+		var visibleStart = Math.max(startMinutes, gridStart);
+		var visibleEnd = Math.min(endMinutes, gridEnd);
+
+		if (visibleEnd <= visibleStart)
+			return;
+
+		var dayElement = null;
+		$('.schedule-grid-day').each(function()
+		{
+			if (this.getAttribute('data-date') === date)
+				dayElement = this;
+		});
+
+		if (!dayElement)
+			return;
+
+		var topPercent = ((visibleStart - gridStart) / (gridEnd - gridStart)) * 100;
+		var heightPercent = ((visibleEnd - visibleStart) / (gridEnd - gridStart)) * 100;
+		var column = dayElement.querySelector('.schedule-grid-column');
+
+		if (!column)
+			return;
+
+		var preview = document.createElement('div');
+		preview.className = 'schedule-grid-preview';
+		preview.style.top = topPercent + '%';
+		preview.style.height = heightPercent + '%';
+		column.appendChild(preview);
+	}
+
+	$('.available-slot-row').on('mouseenter focus', function()
+	{
+		showSlotPreview(this);
+	});
+
+	$('.available-slot-row').on('mouseleave blur', function()
+	{
+		removeSlotPreview();
+	});
 });
 </script>
 {% endblock %}
