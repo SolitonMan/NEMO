@@ -65,18 +65,15 @@ def _can_use_sequential_slot(user, tool):
 	return bool(qualification and not qualification.disabled)
 
 def _sequential_slot_allowed(candidate, duration, limited_access):
-	if not limited_access:
-		return True
-
-	if candidate.weekday() > 4:
-		return False
-
 	timezone_name = timezone.get_current_timezone()
 	local_candidate = candidate.astimezone(timezone_name)
 	local_end = (candidate + duration).astimezone(timezone_name)
 
+	if limited_access and local_candidate.weekday() > 4:
+		return False
+
 	start_limit = local_candidate.replace(hour=8, minute=0, second=0, microsecond=0)
-	end_limit = local_candidate.replace(hour=17, minute=0, second=0, microsecond=0)
+	end_limit = local_candidate.replace(hour=18, minute=0, second=0, microsecond=0)
 
 	return local_candidate >= start_limit and local_end <= end_limit
 
@@ -1870,7 +1867,7 @@ def find_next_available_slot(tool, duration_minutes, after_time):
 	return slot_start, slot_end
 
 GRID_WINDOW_START_HOUR = 6
-GRID_WINDOW_END_HOUR = 18
+GRID_WINDOW_END_HOUR = 20
 
 def _build_grid_day_events(events, local_tz, day_date):
 	""" Clip a list of {'start': aware_dt, 'end': aware_dt} events to the display window for a single day

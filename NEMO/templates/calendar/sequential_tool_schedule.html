@@ -5,38 +5,46 @@
 {% block extrahead %}
 <style>
 .schedule-grid-wrapper {
+	height: 392px;
 	display: flex;
-	overflow-x: auto;
+	overflow: auto;
 	border: 1px solid #ddd;
 }
-.schedule-grid-time-axis, .schedule-grid-day {
-	display: flex;
-	flex-direction: column;
-	min-width: 70px;
-	flex: 1 0 auto;
-}
+
 .schedule-grid-time-axis {
+	position: sticky;
+	left: 0;
+	z-index: 3;
 	min-width: 50px;
 	flex: 0 0 50px;
+	background: #fff;
 	border-right: 1px solid #ddd;
 }
-.schedule-grid-header {
-	height: 30px;
-	text-align: center;
-	font-size: 11px;
-	font-weight: bold;
-	border-bottom: 1px solid #ddd;
-	padding-top: 2px;
+
+.schedule-grid-day {
+	display: flex;
+	flex-direction: column;
+	min-width: 58px;
+	flex: 1 0 58px;
 }
+
+.schedule-grid-header {
+	height: 32px;
+}
+
 .schedule-grid-column {
 	position: relative;
-	height: 480px;
+	height: 840px;
 	border-left: 1px solid #eee;
-	background-image: repeating-linear-gradient(to bottom, #f5f5f5 0, #f5f5f5 1px, transparent 1px, transparent calc(100% / 6));
+	background-image: repeating-linear-gradient(to bottom, #f5f5f5 0, #f5f5f5 1px, transparent 1px, transparent calc(100% / 14));
 }
+
 .schedule-grid-hour-label {
-	position: relative;
-	height: 480px;
+	height: 60px;
+	text-align: right;
+	font-size: 10px;
+	border-bottom: 1px solid #eee;
+	padding: 2px 4px 0 0;
 }
 .schedule-grid-event {
 	position: absolute;
@@ -224,13 +232,30 @@ days you would like to use it. Available time slots within that range will be sh
 
 		{% if grid_days %}
 			<div class="{% if available_slots %}col-sm-8{% else %}col-sm-12{% endif %}">
-				<h3>Schedule Overview for {{ selected_tool.name }} (6 AM - 6 PM)</h3>
+				<h3>Schedule Overview for {{ selected_tool.name }} (6 AM - 8 PM)</h3>
 				<p>
 					<span class="grid-legend grid-tool-busy"></span> {{ selected_tool.name }} reservations/outages &nbsp;
 					<span class="grid-legend grid-outage"></span> Scheduled outages &nbsp;
 					<span class="grid-legend grid-other-reservation"></span> Your other reservations
 				</p>
 				<div class="schedule-grid-wrapper" tabindex="0" role="region" aria-label="Tool reservation schedule">
+					<div class="schedule-grid-time-axis">
+						<div class="schedule-grid-header"></div>
+						<div class="schedule-grid-hour-label">6 AM</div>
+						<div class="schedule-grid-hour-label">7 AM</div>
+						<div class="schedule-grid-hour-label">8 AM</div>
+						<div class="schedule-grid-hour-label">9 AM</div>
+						<div class="schedule-grid-hour-label">10 AM</div>
+						<div class="schedule-grid-hour-label">11 AM</div>
+						<div class="schedule-grid-hour-label">12 PM</div>
+						<div class="schedule-grid-hour-label">1 PM</div>
+						<div class="schedule-grid-hour-label">2 PM</div>
+						<div class="schedule-grid-hour-label">3 PM</div>
+						<div class="schedule-grid-hour-label">4 PM</div>
+						<div class="schedule-grid-hour-label">5 PM</div>
+						<div class="schedule-grid-hour-label">6 PM</div>
+						<div class="schedule-grid-hour-label">7 PM</div>
+					</div>
 					{% for day in grid_days %}
 						<div class="schedule-grid-day" data-date="{{ day.date|date:'Y-m-d' }}">
 							<div class="schedule-grid-header">{{ day.date|date:"D" }}<br/>{{ day.date|date:"n/j" }}</div>
@@ -323,7 +348,7 @@ $(function() {
 		var endMinutes = (parseInt(endParts[0], 10) * 60) + parseInt(endParts[1], 10);
 
 		var gridStart = 6 * 60;
-		var gridEnd = 18 * 60;
+		var gridEnd = 20 * 60;
 
 		var visibleStart = Math.max(startMinutes, gridStart);
 		var visibleEnd = Math.min(endMinutes, gridEnd);
