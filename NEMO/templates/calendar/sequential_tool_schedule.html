@@ -8,7 +8,8 @@
 	height: 392px;
 	display: flex;
 	align-items: flex-start;
-	overflow: auto;
+	overflow-x: auto;
+	overflow-y: auto;
 	border: 1px solid #ddd;
 }
 
@@ -16,6 +17,7 @@
 	position: sticky;
 	left: 0;
 	z-index: 3;
+	width: 50px;
 	min-width: 50px;
 	flex: 0 0 50px;
 	background: #fff;
@@ -27,16 +29,18 @@
 	flex-direction: column;
 	width: 58px;
 	min-width: 58px;
-	flex: 0 0 58px;
+	flex: 1 0 58px;
 }
 
 .schedule-grid-header {
+	width: 100%;
 	height: 32px;
 }
 
 .schedule-grid-column {
 	position: relative;
-	width: 58px;
+	width: 100%;
+	min-width: 58px;
 	height: 840px;
 	overflow: hidden;
 	border-left: 1px solid #eee;
@@ -258,6 +262,9 @@ days you would like to use it. Available time slots within that range will be sh
 		{% endif %}
 	</div>
 {% endif %}
+
+<br/><br/><br/>
+
 <script>
 $(function() {
 	$('#tool_search').autocomplete('tools', on_tool_search_selection, {{ cat_tools }});
