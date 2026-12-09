@@ -497,13 +497,14 @@ class UserServiceRequestEditForm(forms.ModelForm):
 
 	class Meta:
 		model = UserServiceRequest
-		fields = ['description', 'project', 'assignee', 'training_request', 'tool']
+		fields = ['user', 'description', 'project', 'assignee', 'training_request', 'tool']
 
 	def __init__(self, *args, **kwargs):
 		user_projects = kwargs.pop('user_projects', Project.objects.none())
 		tools = kwargs.pop('tools', Tool.objects.none())
 		staff_members = kwargs.pop('staff_members', User.objects.none())
 		super().__init__(*args, **kwargs)
+		self.fields['user'].disabled = True
 		self.fields['project'].queryset = user_projects
 		self.fields['tool'].queryset = tools
 		self.fields['assignee'].queryset = staff_members

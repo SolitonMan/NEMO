@@ -869,14 +869,53 @@ def edit_service_request(request, pk):
 	user_projects = service_request.user.projects.all()
 	tools = Tool.objects.filter(visible=True)
 	staff_members = User.objects.filter(is_staff=True, is_active=True)
+	previous_assignee_id = service_request.assignee_id
 
 	if request.method == 'POST':
-		form = UserServiceRequestEditForm(request.POST, instance=service_request, user_projects=user_projects, tools=tools, staff_members=staff_members)
+		form = UserServiceRequestEditForm(
+			request.POST,
+			instance=service_request,
+			user_projects=user_projects,
+			tools=tools,
+			staff_members=staff_members,
+		)
 		if form.is_valid():
-			form.save()
+			service_request = form.save(commit=False)
+			service_request.updated = timezone.now()
+
+			if service_request.assignee:
+				service_request.owner = service_request.assignee.email
+			else:
+				service_request.owner = ''
+
+			service_request.save()
+			form.save_m2m()
+
+			if service_request.assignee_id != previous_assignee_id:
+				new_assignee = service_request.assignee
+				if new_assignee and new_assignee.email:
+					send_mail(
+						subject=f'Service Request Assigned: {service_request.service_type.name}',
+						message=(
+							f'You have been assigned service request #{service_request.id}.\n\n'
+							f'Requested by: {service_request.user.get_full_name()}\n'
+							f'Service: {service_request.service_type.name}\n'
+							f'Project: {service_request.project}\n'
+							f'Description: {service_request.description}'
+						),
+						from_email=settings.DEFAULT_FROM_EMAIL,
+						recipient_list=[new_assignee.email],
+						fail_silently=True,
+					)
+
 			return redirect('staff_service_requests')
 	else:
-		form = UserServiceRequestEditForm(instance=service_request, user_projects=user_projects, tools=tools, staff_members=staff_members)
+		form = UserServiceRequestEditForm(
+			instance=service_request,
+			user_projects=user_projects,
+			tools=tools,
+			staff_members=staff_members,
+	 )
 
 	return render(request, 'users/edit_service_request.html', {
 		'form': form,

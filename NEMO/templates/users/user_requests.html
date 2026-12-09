@@ -786,7 +786,7 @@ document.getElementById('confirmCancelBtn').onclick = function() {
 
 	function updateTrainingField() {
 		var core = $('#wizard_choose_core').val();
-		if (core === "{{ nano_core }}" || core === "{{ twodcc_core }}") {
+		if (core === "{{ twodcc_core }}") {
 			$('#wizard_training_select_group').hide();
 			$('#wizard_training_select_group select').prop('disabled', true);
 			$('#wizard_training_hidden').show().prop('disabled', false);
