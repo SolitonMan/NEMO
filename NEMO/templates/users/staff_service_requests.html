@@ -481,11 +481,14 @@ document.getElementById('confirmCancelBtn').onclick = function() {
 				var $row = $(this);
 				var assignedTo = $row.data('assigned-to');
 				var reqId = $row.data('request-id');
+				var training_request = $row.data('training-request');
 				var $detailsRow = $('.requirements-row[data-request-id="' + reqId + '"]');
 				var $icon = $row.find('.glyphicon');
 
 				var isAssignedToUser = (assignedTo == currentUserId);
 				var showByToggle = showAllRequests || isAssignedToUser;
+
+				training_request = training_request == '1' ? 'Yes' : 'No';
 
 				if ($row.closest('tbody').find('.no-results-row').length === 0) {
 					openTotal++;
@@ -513,7 +516,8 @@ document.getElementById('confirmCancelBtn').onclick = function() {
 						userName.includes(openFilterText) ||
 						serviceType.includes(openFilterText) ||
 						toolName.includes(openFilterText) ||
-						description.includes(openFilterText);
+						description.includes(openFilterText) ||
+						training_request.includes(openFilterText);
 				}
 
 				if (showByFilter) {
