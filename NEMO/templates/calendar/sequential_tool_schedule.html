@@ -206,6 +206,7 @@ days you would like to use it. Available time slots within that range will be sh
 				</div>
 
 				{% if has_more %}
+					<br/>
 					<p>
 						<a class="btn btn-default" href="?tool={{ selected_tool.id }}&amp;project={{ form.project.value }}&amp;duration={{ form.duration.value }}&amp;start_date={{ form.start_date.value }}&amp;end_date={{ form.end_date.value }}&amp;offset={{ next_offset }}">
 							More options
