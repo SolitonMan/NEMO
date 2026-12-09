@@ -509,6 +509,7 @@ document.getElementById('confirmCancelBtn').onclick = function() {
 					var serviceType = ($row.data('service-type') || '').toString().toLowerCase();
 					var toolName = ($row.data('tool-name') || '').toString().toLowerCase();
 					var description = ($row.data('description') || '').toString().toLowerCase();
+					training_request = training_request.toLowerCase();
 
 					showByFilter = caseNum.includes(openFilterText) ||
 						core.includes(openFilterText) ||
