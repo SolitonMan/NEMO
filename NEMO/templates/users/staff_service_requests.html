@@ -488,7 +488,7 @@ document.getElementById('confirmCancelBtn').onclick = function() {
 				var isAssignedToUser = (assignedTo == currentUserId);
 				var showByToggle = showAllRequests || isAssignedToUser;
 
-				training_request = training_request == '1' ? 'Yes' : 'No';
+				training_request = training_request == 'True' ? 'Yes' : 'No';
 
 				if ($row.closest('tbody').find('.no-results-row').length === 0) {
 					openTotal++;
