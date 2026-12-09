@@ -7,6 +7,7 @@
 .schedule-grid-wrapper {
 	height: 392px;
 	display: flex;
+	align-items: flex-start;
 	overflow: auto;
 	border: 1px solid #ddd;
 }
@@ -24,8 +25,9 @@
 .schedule-grid-day {
 	display: flex;
 	flex-direction: column;
+	width: 58px;
 	min-width: 58px;
-	flex: 1 0 58px;
+	flex: 0 0 58px;
 }
 
 .schedule-grid-header {
@@ -33,7 +35,12 @@
 }
 
 .schedule-grid-column {
+	position: relative;
+	width: 58px;
 	height: 840px;
+	overflow: hidden;
+	border-left: 1px solid #eee;
+	background-image: repeating-linear-gradient( to bottom, #f5f5f5 0, #f5f5f5 1px, transparent 1px, transparent 60px );
 }
 
 .schedule-grid-hour-label {
@@ -44,12 +51,12 @@
 	padding: 2px 4px 0 0;
 }
 
-.schedule-grid-event {
+.schedule-grid-event,
+.schedule-grid-preview {
 	position: absolute;
 	left: 2px;
 	right: 2px;
-	border-radius: 3px;
-	font-size: 10px;
+	box-sizing: border-box;
 }
 .grid-tool-busy {
 	background-color: #337ab7;
@@ -81,38 +88,6 @@
 
 .schedule-results-scroll .table {
 	margin-bottom: 0;
-}
-
-.schedule-grid-wrapper {
-	height: 392px;
-	display: flex;
-	overflow: auto;
-	border: 1px solid #ddd;
-}
-
-.schedule-grid-day {
-	display: flex;
-	flex-direction: column;
-	min-width: 58px;
-	flex: 1 0 58px;
-}
-
-.schedule-grid-header {
-	height: 32px;
-}
-
-.schedule-grid-column {
-	height: 360px;
-}
-
-.schedule-grid-preview {
-	position: absolute;
-	left: 2px;
-	right: 2px;
-	z-index: 2;
-	border-radius: 3px;
-	background-color: rgba(93, 173, 226, 0.5);
-	pointer-events: none;
 }
 
 .available-slot-row {
@@ -259,7 +234,13 @@ days you would like to use it. Available time slots within that range will be sh
 							<div class="schedule-grid-header">{{ day.date|date:"D" }}<br/>{{ day.date|date:"n/j" }}</div>
 							<div class="schedule-grid-column">
 								{% for event in day.events %}
-									<div class="schedule-grid-event {{ event.css_class }}" style="top: {{ event.top_pct }}%; height: {{ event.height_pct }}%; font-size: 8pt;" title="{{ event.tool }} {{ event.start_label }} - {{ event.end_label }}">{{ event.tool }} by {{ event.user }}</div>
+									<div
+										class="schedule-grid-event {{ event.css_class }}"
+										style="top: {{ event.top_px }}px; height: {{ event.height_px }}px; font-size: 8pt;"
+										title="{{ event.tool }} {{ event.start_label }} - {{ event.end_label }}"
+									>
+										{{ event.tool }} by {{ event.user }}
+									</div>
 								{% endfor %}
 							</div>
 						</div>
@@ -367,9 +348,9 @@ $(function() {
 		if (!column)
 			return;
 
-		var gridHeight = column.clientHeight || 840;
-		var gridMinutes = gridEnd - gridStart;
-		var topPixels = ((visibleStart - gridStart) / gridMinutes) * gridHeight;
+		var gridHeight = 840;
+		var gridMinutes = (20 - 6) * 60;
+		var topPixels = ((visibleStart - (6 * 60)) / gridMinutes) * gridHeight;
 		var heightPixels = ((visibleEnd - visibleStart) / gridMinutes) * gridHeight;
 
 		var preview = document.createElement('div');

@@ -1868,39 +1868,45 @@ def find_next_available_slot(tool, duration_minutes, after_time):
 
 GRID_WINDOW_START_HOUR = 6
 GRID_WINDOW_END_HOUR = 20
+GRID_HEIGHT_PX = 840
 
 def _build_grid_day_events(events, local_tz, day_date):
-	""" Clip a list of {'start': aware_dt, 'end': aware_dt} events to the display window for a single day
-	and return positioning info (top/height as a percentage of the window) for rendering. """
-	day_start = local_tz.localize(datetime.datetime.combine(day_date, datetime.time(0, 0, 0)))
+	day_start = local_tz.localize(datetime.datetime.combine(day_date, datetime.time(0, 0)))
 	day_end = day_start + timedelta(days=1)
 	window_start = day_start.replace(hour=GRID_WINDOW_START_HOUR)
 	window_end = day_start.replace(hour=GRID_WINDOW_END_HOUR)
-	window_minutes = (window_end - window_start).total_seconds() / 60
 
 	day_events = []
 	for event in events:
-		ev_start = timezone.localtime(event['start'], local_tz)
-		ev_end = timezone.localtime(event['end'], local_tz)
+		ev_start = timezone.localtime(event["start"], local_tz)
+		ev_end = timezone.localtime(event["end"], local_tz)
+
 		if ev_end <= day_start or ev_start >= day_end:
 			continue
+
 		clipped_start = max(ev_start, window_start)
 		clipped_end = min(ev_end, window_end)
+
 		if clipped_end <= clipped_start:
 			continue
+
 		top_minutes = (clipped_start - window_start).total_seconds() / 60
 		height_minutes = (clipped_end - clipped_start).total_seconds() / 60
-		top_pct = max(0.0, min(100.0, (top_minutes / window_minutes) * 100))
-		height_pct = max(0.0, min(100.0 - top_pct, (height_minutes / window_minutes) * 100))
+		pixels_per_minute = GRID_HEIGHT_PX / ((GRID_WINDOW_END_HOUR - GRID_WINDOW_START_HOUR) * 60)
+
+		top_px = max(0, min(GRID_HEIGHT_PX, round(top_minutes * pixels_per_minute)))
+		height_px = max(0, min(GRID_HEIGHT_PX - top_px, round(height_minutes * pixels_per_minute)))
+
 		day_events.append({
 			"css_class": event["css_class"],
-			"top_pct": top_pct,
-			"height_pct": height_pct,
+			"top_px": top_px,
+			"height_px": height_px,
 			"start_label": ev_start.strftime("%I:%M %p").lstrip("0"),
 			"end_label": ev_end.strftime("%I:%M %p").lstrip("0"),
 			"tool": event["tool"],
 			"user": event["user"],
 		})
+
 	return day_events
 
 
