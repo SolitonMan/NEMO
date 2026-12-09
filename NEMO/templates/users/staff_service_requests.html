@@ -173,6 +173,7 @@
 			<th>Request Date</th>
 			<th>User</th>
 			<th>Service Type</th>
+			<th>Training Request</th>
 			<th>Assignee</th>
 			<th>Description</th>
 			<th>Requirement Completion Progress</th>
@@ -188,6 +189,7 @@
 			<td>{{ req.created|date:"Y-m-d" }}</td>
 			<td><a href="mailto:{{ req.user.email }}" onclick="event.stopPropagation();">{{ req.user.get_full_name }}</a></td>
 			<td>{{ req.service_type.name }}</td>
+			<td>{% if req.training_request %}Yes{% else %}No{% endif %}</td>
 			<td>{{ req.assignee.get_full_name }}</td>
 			<td>{{ req.description|default:"" }}</td>
 			<td>
@@ -332,6 +334,7 @@
 			<th>Project #</th>
 			<th>User</th>
 			<th>Service Type</th>
+			<th>Training Request</th>
 			<th>Assignee</th>
 			<th>Description</th>
 			<th>Action</th>
@@ -345,6 +348,7 @@
 			<td>{{ req.project.project_number }}</td>
 			<td>{{ req.user.get_full_name }}</td>
 			<td>{{ req.service_type.name }}</td>
+			<td>{% if req.training_request %}Yes{% else %}No{% endif %}</td>
 			<td>{{ req.assignee.get_full_name }}</td>
 			<td>{{ req.description|default:"" }}</td>
 			<td>
