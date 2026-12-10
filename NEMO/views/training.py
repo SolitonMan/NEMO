@@ -9,6 +9,7 @@ from django.contrib.admin.views.decorators import staff_member_required
 from django.db import transaction
 from django.http import HttpResponseBadRequest, HttpResponseRedirect, JsonResponse
 from django.shortcuts import render, get_object_or_404
+from django.urls import reverse
 from django.utils import timezone
 from django.utils.dateparse import parse_date, parse_time
 from django.views.decorators.http import require_GET, require_POST
@@ -155,6 +156,7 @@ def training_availability(request):
 @require_POST
 def save_training_availability(request):
 	tool = get_object_or_404(Tool, id=request.POST.get("tool"), visible=True)
+	availability_url = f"{reverse('training_availability')}?tool={tool.id}"
 	start_date = parse_date(request.POST.get("start_date") or "")
 	end_date = parse_date(request.POST.get("end_date") or "")
 	invalid_date = ("start_date" in request.POST and request.POST["start_date"] and not start_date) or (
@@ -163,10 +165,10 @@ def save_training_availability(request):
 
 	if invalid_date:
 		messages.error(request, "Enter valid start and end dates.")
-		return HttpResponseRedirect(f"{request.path}?tool={tool.id}")
+		return HttpResponseRedirect(availability_url)
 	if start_date and end_date and end_date < start_date:
 		messages.error(request, "The end date must not precede the start date.")
-		return HttpResponseRedirect(f"{request.path}?tool={tool.id}")
+		return HttpResponseRedirect(availability_url)
 
 	try:
 		slots = json.loads(request.POST.get("slots", "[]"))
@@ -175,7 +177,7 @@ def save_training_availability(request):
 
 	if not isinstance(slots, list):
 		messages.error(request, "The submitted schedule was invalid.")
-		return HttpResponseRedirect(f"{request.path}?tool={tool.id}")
+		return HttpResponseRedirect(availability_url)
 
 	records = []
 	for slot in slots:
@@ -185,18 +187,18 @@ def save_training_availability(request):
 			end_time = parse_time(slot["end"])
 		except (KeyError, TypeError, ValueError):
 			messages.error(request, "The submitted schedule was invalid.")
-			return HttpResponseRedirect(f"{request.path}?tool={tool.id}")
+			return HttpResponseRedirect(availability_url)
 
 		if weekday not in range(7) or not start_time or not end_time or end_time <= start_time:
 			messages.error(request, "Availability must contain valid, non-empty time ranges.")
-			return HttpResponseRedirect(f"{request.path}?tool={tool.id}")
+			return HttpResponseRedirect(availability_url)
 
 		for existing in records:
 			if existing.weekday == weekday and (
 				start_time < existing.end_time and end_time > existing.start_time
 			):
 				messages.error(request, "Availability times must not overlap.")
-				return HttpResponseRedirect(f"{request.path}?tool={tool.id}")
+				return HttpResponseRedirect(availability_url)
 
 		records.append(TrainingAvailability(
 			staff=request.user,
@@ -213,4 +215,4 @@ def save_training_availability(request):
 		TrainingAvailability.objects.bulk_create(records)
 
 	messages.success(request, "Training availability was saved.")
-	return HttpResponseRedirect("training_availability")
+	return HttpResponseRedirect(availability_url)
