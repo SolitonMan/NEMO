@@ -16,6 +16,9 @@ from django.views.decorators.http import require_GET, require_POST
 
 from NEMO.models import User, Tool, TrainingAvailability, TrainingSession, Project, MembershipHistory, ProbationaryQualifications
 
+GRID_START_MINUTES = 6 * 60
+GRID_END_MINUTES = 18 * 60
+
 @staff_member_required(login_url=None)
 @require_GET
 def training(request):
@@ -133,23 +136,53 @@ def training_availability(request):
 			tool=tool,
 		).order_by("weekday", "start_time")
 
-		slots = [
-			{
-				"id": item.id,
-				"weekday": item.weekday,
-				"start": item.start_time.strftime("%H:%M"),
-				"end": item.end_time.strftime("%H:%M"),
-			}
-			for item in schedule
-		]
+		for item in schedule:
+			start_minutes = item.start_time.hour * 60 + item.start_time.minute
+			end_minutes = item.end_time.hour * 60 + item.end_time.minute
+			start_minutes = max(GRID_START_MINUTES, start_minutes)
+			end_minutes = min(GRID_END_MINUTES, end_minutes)
+			if end_minutes > start_minutes and end_minutes <= GRID_END_MINUTES and start_minutes >= GRID_START_MINUTES:
+				slots.append({
+					"id": item.id,
+					"weekday": item.weekday,
+					"start": f"{start_minutes // 60:02d}:{start_minutes % 60:02d}",
+					"end": f"{end_minutes // 60:02d}:{end_minutes % 60:02d}",
+				})
 
 	first = schedule.first() if tool else None
+
+	other_tool_slots = [
+		{
+			"weekday": item.weekday,
+			"start": item.start_time.strftime("%H:%M"),
+			"end": item.end_time.strftime("%H:%M"),
+			"tool": item.tool.name,
+		}
+		for item in TrainingAvailability.objects.filter(staff=request.user)
+		.exclude(tool=tool)
+		.select_related("tool")
+		.order_by("weekday", "start_time")
+	]
+	other_staff_slots = [
+		{
+			"weekday": item.weekday,
+			"start": item.start_time.strftime("%H:%M"),
+			"end": item.end_time.strftime("%H:%M"),
+			"staff": item.staff.get_full_name() or item.staff.username,
+		}
+		for item in TrainingAvailability.objects.filter(tool=tool)
+		.exclude(staff=request.user)
+		.select_related("staff")
+		.order_by("weekday", "start_time")
+	]
 	return render(request, "training/training_availability.html", {
 		"tools": tools,
 		"selected_tool": tool,
 		"existing_slots": slots,
 		"start_date": first.start_date if first else None,
 		"end_date": first.end_date if first else None,
+		"other_tool_slots": other_tool_slots,
+		"other_staff_slots": other_staff_slots,
 	})
 
 @staff_member_required(login_url=None)
@@ -192,6 +225,18 @@ def save_training_availability(request):
 		if weekday not in range(7) or not start_time or not end_time or end_time <= start_time:
 			messages.error(request, "Availability must contain valid, non-empty time ranges.")
 			return HttpResponseRedirect(availability_url)
+
+		start_minutes = start_time.hour * 60 + start_time.minute
+		end_minutes = end_time.hour * 60 + end_time.minute
+		start_minutes = max(GRID_START_MINUTES, start_minutes)
+		end_minutes = min(GRID_END_MINUTES, end_minutes)
+
+		# If the slot does not intersect 6 AM-6 PM, ignore it.
+		if end_minutes <= start_minutes:
+			continue
+
+		start_time = parse_time(f"{start_minutes // 60:02d}:{start_minutes % 60:02d}")
+		end_time = parse_time(f"{end_minutes // 60:02d}:{end_minutes % 60:02d}")
 
 		for existing in records:
 			if existing.weekday == weekday and (

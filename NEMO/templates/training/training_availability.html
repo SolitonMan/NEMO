@@ -56,10 +56,10 @@
 					</select>
 
 					<label for="quick-start" style="margin-left:10px">Start</label>
-					<input type="time" id="quick-start" class="form-control" step="1800" value="09:00">
+					<input type="time" id="quick-start" class="form-control" step="1800" min="06:00" max="18:00" value="09:00">
 
 					<label for="quick-end" style="margin-left:10px">End</label>
-					<input type="time" id="quick-end" class="form-control" step="1800" value="10:00">
+					<input type="time" id="quick-end" class="form-control" step="1800" min="06:00" max="18:00" value="10:00">
 
 					<button type="button" class="btn btn-primary" onclick="quickAdd()">Add</button>
 				</div>
@@ -128,13 +128,13 @@
 	}
 	.time-column {
 		position: relative;
-		height: 1152px;
+		height: 576px;
 		background: #f8f8f8;
 		border-right: 1px solid #bbb;
 	}
 	.day-column {
 		position: relative;
-		height: 1152px;
+		height: 576px;
 		background:
 			repeating-linear-gradient(
 				to bottom,
@@ -188,6 +188,22 @@
 		padding: 0;
 		line-height: 18px;
 	}
+	.availability-slot.other-tool-slot,
+	.availability-slot.other-staff-slot {
+		opacity: 0.5;
+		pointer-events: none;
+		cursor: default;
+	}
+
+	.availability-slot.other-tool-slot {
+		background: #5cb85c;
+		border: 2px solid #3d8b3d;
+	}
+
+	.availability-slot.other-staff-slot {
+		background: #f0ad4e;
+		border: 2px solid #d58512;
+	}
 	.selection-preview {
 		position: absolute;
 		left: 4px;
@@ -200,15 +216,23 @@
 </style>
 
 {{ existing_slots|json_script:"existing-slots" }}
+{{ other_tool_slots|json_script:"other-tool-slots" }}
+{{ other_staff_slots|json_script:"other-staff-slots" }}
 
 <script>
 	const SNAP_MINUTES = 30;
-	const PIXELS_PER_MINUTE = 1152 / 1440;
+	const GRID_START_MINUTES = 360;
+	const GRID_END_MINUTES = 1080;
+	const GRID_HEIGHT_PIXELS = 576;
+	const PIXELS_PER_MINUTE = GRID_HEIGHT_PIXELS / (GRID_END_MINUTES - GRID_START_MINUTES);
 
 	let slots = JSON.parse(document.getElementById("existing-slots").textContent);
-	if (!Array.isArray(slots)) {
-		slots = [];
-	}
+	let otherToolSlots = JSON.parse(document.getElementById("other-tool-slots").textContent);
+	let otherStaffSlots = JSON.parse(document.getElementById("other-staff-slots").textContent);
+
+	slots = Array.isArray(slots) ? slots : [];
+	otherToolSlots = Array.isArray(otherToolSlots) ? otherToolSlots : [];
+	otherStaffSlots = Array.isArray(otherStaffSlots) ? otherStaffSlots : [];
 	let dragging = null;
 
 	function changeTool(toolId) {
@@ -225,10 +249,24 @@
 	}
 
 	function timeFromMinutes(minutes) {
-		minutes = Math.max(0, Math.min(1440, minutes));
+		minutes = Math.max(GRID_START_MINUTES, Math.min(GRID_END_MINUTES, minutes));
 		const hour = Math.floor(minutes / 60);
 		const minute = minutes % 60;
 		return String(hour).padStart(2, "0") + ":" + String(minute).padStart(2, "0");
+	}
+
+	function topFromMinutes(minutes) {
+		return ((minutes - GRID_START_MINUTES) * PIXELS_PER_MINUTE) + "px";
+	}
+
+	function heightFromRange(start, end) {
+		return ((end - start) * PIXELS_PER_MINUTE) + "px";
+	}
+
+	function clippedRange(slot) {
+		const start = Math.max(GRID_START_MINUTES, slotStart(slot));
+		const end = Math.min(GRID_END_MINUTES, slotEnd(slot));
+		return end > start ? { start: start, end: end } : null;
 	}
 
 	function slotStart(slot) {
@@ -268,19 +306,21 @@
 			const lane = document.querySelector('.day-column[data-weekday="' + slot.weekday + '"]');
 			if (!lane) return;
 
-			const start = slotStart(slot);
-			const end = slotEnd(slot);
+			const range = clippedRange(slot);
+			if (!range) return;
+
 			const element = document.createElement("div");
 			element.className = "availability-slot";
-			element.style.top = (start * PIXELS_PER_MINUTE) + "px";
-			element.style.height = ((end - start) * PIXELS_PER_MINUTE) + "px";
+			element.style.top = topFromMinutes(range.start);
+			element.style.height = heightFromRange(range.start, range.end);
 			element.setAttribute("aria-label",
-				timeFromMinutes(start) + " to " + timeFromMinutes(end) + ". Remove availability.");
+				timeFromMinutes(range.start) + " to " + timeFromMinutes(range.end) + ". Remove availability.");
 
 			const remove = document.createElement("button");
 			remove.type = "button";
 			remove.className = "btn btn-xs btn-danger";
-			remove.setAttribute("aria-label", "Remove " + timeFromMinutes(start) + " to " + timeFromMinutes(end));
+			remove.setAttribute("aria-label",
+				"Remove " + timeFromMinutes(range.start) + " to " + timeFromMinutes(range.end));
 			remove.innerHTML = "&times;";
 			remove.onclick = function(event) {
 				event.stopPropagation();
@@ -288,14 +328,39 @@
 				clearStatus();
 				render();
 			};
-			element.appendChild(document.createTextNode(timeFromMinutes(start) + " - " + timeFromMinutes(end)));
+
+			element.appendChild(document.createTextNode(
+				timeFromMinutes(range.start) + " - " + timeFromMinutes(range.end)
+			));
 			element.appendChild(remove);
 			lane.appendChild(element);
 		});
+
+		otherToolSlots.forEach(slot => renderInformationalSlot(slot, "other-tool-slot", slot.tool));
+		otherStaffSlots.forEach(slot => renderInformationalSlot(slot, "other-staff-slot", slot.staff));
+	}
+
+	function renderInformationalSlot(slot, className, label) {
+		const lane = document.querySelector('.day-column[data-weekday="' + slot.weekday + '"]');
+		if (!lane) return;
+
+		const range = clippedRange(slot);
+		if (!range) return;
+
+		const element = document.createElement("div");
+		element.className = "availability-slot " + className;
+		element.style.top = topFromMinutes(range.start);
+		element.style.height = heightFromRange(range.start, range.end);
+		element.style.pointerEvents = "none";
+		element.textContent = label
+			+ " " + timeFromMinutes(range.start)
+			+ " - " + timeFromMinutes(range.end);
+		lane.appendChild(element);
 	}
 
 	function snapPixelToMinutes(pixel) {
-		return Math.round((pixel / PIXELS_PER_MINUTE) / SNAP_MINUTES) * SNAP_MINUTES;
+		const minutes = Math.round((pixel / PIXELS_PER_MINUTE) / SNAP_MINUTES) * SNAP_MINUTES;
+		return Math.max(0, Math.min(GRID_END_MINUTES - GRID_START_MINUTES, minutes));
 	}
 
 	document.querySelectorAll(".day-column").forEach(lane => {
@@ -303,8 +368,16 @@
 			if (event.target.closest(".availability-slot")) return;
 
 			const rect = lane.getBoundingClientRect();
-			const start = Math.max(0, Math.min(1440, snapPixelToMinutes(event.clientY - rect.top)));
-			if (start >= 1440) return;
+			const pixel = Math.max(0, Math.min(GRID_HEIGHT_PIXELS, event.clientY - rect.top));
+			const gridMinute = GRID_START_MINUTES
+				+ snapPixelToMinutes(pixel);
+
+			const start = Math.max(
+				GRID_START_MINUTES,
+				Math.min(GRID_END_MINUTES, gridMinute)
+			);
+
+			if (start >= GRID_END_MINUTES) return;
 
 			dragging = {
 				weekday: parseInt(lane.dataset.weekday, 10),
@@ -313,7 +386,7 @@
 				preview: document.createElement("div")
 			};
 			dragging.preview.className = "selection-preview";
-			dragging.preview.style.top = (start * PIXELS_PER_MINUTE) + "px";
+			dragging.preview.style.top = topFromMinutes(start);
 			dragging.preview.style.height = (SNAP_MINUTES * PIXELS_PER_MINUTE) + "px";
 			lane.appendChild(dragging.preview);
 			lane.setPointerCapture(event.pointerId);
@@ -323,16 +396,19 @@
 			if (!dragging || dragging.lane !== lane) return;
 
 			const rect = lane.getBoundingClientRect();
-			let current = Math.max(0, Math.min(1440, snapPixelToMinutes(event.clientY - rect.top)));
-			if (current === dragging.start) current = Math.min(1440, current + SNAP_MINUTES);
+			const pixel = Math.max(0, Math.min(GRID_HEIGHT_PIXELS, event.clientY - rect.top));
+			let current = GRID_START_MINUTES + snapPixelToMinutes(pixel);
+			current = Math.max(GRID_START_MINUTES, Math.min(GRID_END_MINUTES, current));
+
+			if (current === dragging.start) {
+				current = Math.min(GRID_END_MINUTES, current + SNAP_MINUTES);
+			}
 
 			const start = Math.min(dragging.start, current);
 			const end = Math.max(dragging.start, current);
-			dragging.preview.style.top = (start * PIXELS_PER_MINUTE) + "px";
-			dragging.preview.style.height = Math.max(
-				SNAP_MINUTES * PIXELS_PER_MINUTE,
-				(end - start) * PIXELS_PER_MINUTE
-			) + "px";
+
+			dragging.preview.style.top = topFromMinutes(start);
+			dragging.preview.style.height = heightFromRange(start, end);
 			dragging.currentStart = start;
 			dragging.currentEnd = end;
 		});
@@ -341,13 +417,17 @@
 			if (!dragging || dragging.lane !== lane) return;
 
 			let start = dragging.currentStart ?? dragging.start;
-			let end = dragging.currentEnd ?? Math.min(1440, dragging.start + SNAP_MINUTES);
+			let end = dragging.currentEnd ?? Math.min(GRID_END_MINUTES, dragging.start + SNAP_MINUTES);
+			start = Math.max(GRID_START_MINUTES, start);
+			end = Math.min(GRID_END_MINUTES, end);
 			if (end <= start) [start, end] = [end, start];
 
 			dragging.preview.remove();
 			lane.releasePointerCapture(event.pointerId);
 
-			if (overlaps(dragging.weekday, start, end)) {
+			if (end <= start) {
+				showStatus("Select a time range between 6:00 and 18:00.");
+			} else if (overlaps(dragging.weekday, start, end)) {
 				showStatus("This time overlaps existing availability. Remove the existing slot first.");
 			} else {
 				slots.push({
@@ -370,8 +450,8 @@
 		const start = minutesFromTime(startText);
 		const end = minutesFromTime(endText);
 
-		if (end <= start) {
-			showStatus("End time must be later than start time.");
+		if (start < GRID_START_MINUTES || end > GRID_END_MINUTES || end <= start) {
+			showStatus("Enter a valid start and end time between 6:00 and 18:00.");
 			return;
 		}
 		if (overlaps(weekday, start, end)) {
@@ -402,10 +482,10 @@
 	}
 
 	const timeColumn = document.querySelector(".time-column");
-	for (let hour = 0; hour < 24; hour++) {
+	for (let hour = 6; hour <= 18; hour++) {
 		const label = document.createElement("div");
 		label.className = "time-label";
-		label.style.top = (hour * 48) + "px";
+		label.style.top = topFromMinutes(hour * 60);
 		label.textContent = String(hour).padStart(2, "0") + ":00";
 		timeColumn.appendChild(label);
 	}
