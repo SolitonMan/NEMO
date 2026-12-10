@@ -213,4 +213,4 @@ def save_training_availability(request):
 		TrainingAvailability.objects.bulk_create(records)
 
 	messages.success(request, "Training availability was saved.")
-	return HttpResponseRedirect(f"{request.path}?tool={tool.id}")
+	return HttpResponseRedirect("training_availability")
