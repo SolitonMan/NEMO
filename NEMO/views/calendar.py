@@ -2167,7 +2167,7 @@ def sequential_tool_schedule(
 				})
 				day = next_day
 
-	if available_slots == []:
+	if available_slots == [] and selected_tool is not None:
 		errors.append(f"No results were found for the {selected_tool}")
 
 	dictionary = {
