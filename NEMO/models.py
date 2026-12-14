@@ -629,7 +629,7 @@ class Tool(models.Model):
 	is_configurable.short_description = 'Configurable'
 
 	def get_configuration_information(self, user, start):
-		configurations = self.configuration_set.all().order_by('display_priority')
+		configurations = self.configuration_set.filter(is_active=True).order_by('display_priority')
 		notice_limit = 0
 		able_to_self_configure = True
 		for config in configurations:
@@ -742,6 +742,7 @@ class Configuration(models.Model):
 	qualified_users_are_maintainers = models.BooleanField(default=False, help_text="Any user that is qualified to use the tool that this configuration applies to may also change this configuration. Checking this box implicitly adds qualified users to the maintainers list.")
 	exclude_from_configuration_agenda = models.BooleanField(default=False, help_text="Reservations containing this configuration will be excluded from the laboratory technician's Configuration Agenda page.")
 	absence_string = models.CharField(max_length=100, blank=True, null=True, help_text="The text that appears to indicate absence of a choice.")
+	is_active = models.BooleanField(null=True, blank=True, default=True)
 
 	def get_current_setting(self, slot):
 		if slot < 0:

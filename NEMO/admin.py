@@ -356,7 +356,7 @@ class AreaAccessRecordProjectAdmin(admin.ModelAdmin):
 
 @register(Configuration)
 class ConfigurationAdmin(admin.ModelAdmin):
-	list_display = ('id', 'tool', 'name', 'qualified_users_are_maintainers', 'display_priority', 'exclude_from_configuration_agenda')
+	list_display = ('id', 'tool', 'name', 'is_active', 'qualified_users_are_maintainers', 'display_priority', 'exclude_from_configuration_agenda')
 	filter_horizontal = ('maintainers',)
 
 	search_fields = ('tool__name', 'name', 'consumable__name')

@@ -6,15 +6,16 @@ class ConfigurationEditor(Widget):
 	def render(self, name, value, attrs=None):
 		result = ""
 		for config in value["configurations"]:
-			if config.consumable.all().count() > 0:
-				# create the configuration choice for the consumable list
-				result += self.__render_consumable(config, value["user"])
-			else:
-				current_settings = config.current_settings_as_list()
-				if len(current_settings) == 1 or current_settings == []:
-					result += self.__render_for_one(config, value["user"])
+			if config.is_active:
+				if config.consumable.all().count() > 0:
+					# create the configuration choice for the consumable list
+					result += self.__render_consumable(config, value["user"])
 				else:
-					result += self.__render_for_multiple(config, value["user"])
+					current_settings = config.current_settings_as_list()
+					if len(current_settings) == 1 or current_settings == []:
+						result += self.__render_for_one(config, value["user"])
+					else:
+						result += self.__render_for_multiple(config, value["user"])
 		return mark_safe(result)
 
 	def __render_consumable(self, config, user):
