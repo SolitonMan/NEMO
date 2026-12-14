@@ -182,7 +182,7 @@
 	</thead>
 	<tbody>
 		{% for req in open_requests %}
-		<tr class="request-row" data-request-id="{{ req.id }}" data-training-request="{{ req.training_request }}" data-assigned-to="{{ req.assignee.id }}" data-case-number="{{ req.case_number }}" data-request-date="{{ req.created|date:'Y-m-d' }}" data-user-name="{{ req.user.get_full_name }}" data-service-type="{{ req.service_type.name }}" data-tool-name="{{ req.tool.name }}" data-description="{{ req.description|default:'' }}" data-core="{{ req.service_type.core }}" style="cursor:pointer;">
+		<tr class="request-row" data-request-id="{{ req.id }}" data-training-request="{% if req.training_request %}Training Request{% else %}Service Request{% endif %}" data-assigned-to="{{ req.assignee.id }}" data-case-number="{{ req.case_number }}" data-request-date="{{ req.created|date:'Y-m-d' }}" data-user-name="{{ req.user.get_full_name }}" data-service-type="{{ req.service_type.name }}" data-tool-name="{{ req.tool.name }}" data-description="{{ req.description|default:'' }}" data-core="{{ req.service_type.core }}" style="cursor:pointer;">
 			<td><span class="glyphicon glyphicon-chevron-right"></span></td>
 			<td>{{ req.case_number }}</td>
 			<td>{{ req.service_type.core }}</td>
