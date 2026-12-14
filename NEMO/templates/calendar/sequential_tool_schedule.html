@@ -243,15 +243,15 @@ days you would like to use it. Available time slots within that range will be sh
 			<div class="{% if available_slots %}col-sm-8{% else %}col-sm-12{% endif %}">
 				<h3>Schedule Overview for {{ selected_tool.name }} (6 AM - 8 PM)</h3>
 				<p>
-					<button type="button" class="grid-legend-toggle" data-grid-class="grid-tool-busy" aria-pressed="true">
+					<button type="button" class="grid-legend-toggle" data-grid-class="grid-tool-busy" aria-pressed="true" title="Toggle tool reservations">
 						<span class="grid-legend grid-tool-busy" aria-hidden="true"></span>
-						{{ selected_tool.name }} reservations/outages
+						{{ selected_tool.name }} reservations
 					</button>
-					<button type="button" class="grid-legend-toggle" data-grid-class="grid-outage" aria-pressed="true">
+					<button type="button" class="grid-legend-toggle" data-grid-class="grid-outage" aria-pressed="true" title="Toggle tool outages">
 						<span class="grid-legend grid-outage" aria-hidden="true"></span>
 						Scheduled outages
 					</button>
-					<button type="button" class="grid-legend-toggle" data-grid-class="grid-other-reservation" aria-pressed="true">
+					<button type="button" class="grid-legend-toggle" data-grid-class="grid-other-reservation" aria-pressed="true" title="Toggle my reservations">
 						<span class="grid-legend grid-other-reservation" aria-hidden="true"></span>
 						Your other reservations
 					</button>
