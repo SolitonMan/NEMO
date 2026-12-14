@@ -815,6 +815,8 @@ document.getElementById('confirmCancelBtn').onclick = function() {
 			}
 		});
 
+		setupTableSorting('open-requests-table', true);
+		setupTableSorting('closed-requests-table', false);
 		applyFilters();
 	})();
 </script>
