@@ -173,7 +173,7 @@
 			<th>Request Date</th>
 			<th>User</th>
 			<th>Service Type</th>
-			<th>Training Request</th>
+			<th>Training / Service</th>
 			<th>Assignee</th>
 			<th>Description</th>
 			<th>Requirement Completion Progress</th>
@@ -189,7 +189,7 @@
 			<td>{{ req.created|date:"Y-m-d" }}</td>
 			<td><a href="mailto:{{ req.user.email }}" onclick="event.stopPropagation();">{{ req.user.get_full_name }}</a></td>
 			<td>{{ req.service_type.name }}</td>
-			<td>{% if req.training_request %}Yes{% else %}No{% endif %}</td>
+			<td>{% if req.training_request %}Training Request{% else %}Service Request{% endif %}</td>
 			<td>{{ req.assignee.get_full_name }}</td>
 			<td>{{ req.description|default:"" }}</td>
 			<td>
@@ -241,8 +241,8 @@
 					{% endif %}
 					<br>
 					<strong>Description:</strong> {{ req.description|default:"-" }}<br>
+					<strong>Training Request</strong> {% if req.training_request %}Yes{% else %}No{% endif %}<br>
 					{% if req.core.id != 2 %}
-					<strong>Training Requested:</strong> {% if req.training_request %}Yes{% else %}No{% endif %}<br>
 					<strong>Training Approved:</strong> {% if req.training_approved %}Yes{% else %}No{% endif %}<br>
 					{% endif %}
 					<strong>Last Updated:</strong> {{ req.updated|date:"Y-m-d H:i" }}<br><br>

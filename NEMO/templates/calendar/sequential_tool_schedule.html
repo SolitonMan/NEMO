@@ -88,6 +88,26 @@
 	vertical-align: middle;
 	margin-right: 4px;
 }
+
+.grid-legend-toggle {
+	border: 0;
+	background: transparent;
+	padding: 2px 4px;
+}
+
+.grid-legend-toggle[aria-pressed="false"] .grid-legend {
+	opacity: 0.25;
+}
+
+.grid-legend-toggle[aria-pressed="false"] {
+	text-decoration: line-through;
+	opacity: 0.65;
+}
+
+.grid-event-hidden {
+	display: none !important;
+}
+
 .schedule-results-layout {
 	margin-top: 10px;
 }
@@ -223,9 +243,18 @@ days you would like to use it. Available time slots within that range will be sh
 			<div class="{% if available_slots %}col-sm-8{% else %}col-sm-12{% endif %}">
 				<h3>Schedule Overview for {{ selected_tool.name }} (6 AM - 8 PM)</h3>
 				<p>
-					<span class="grid-legend grid-tool-busy"></span> {{ selected_tool.name }} reservations/outages &nbsp;
-					<span class="grid-legend grid-outage"></span> Scheduled outages &nbsp;
-					<span class="grid-legend grid-other-reservation"></span> Your other reservations
+					<button type="button" class="grid-legend-toggle" data-grid-class="grid-tool-busy" aria-pressed="true">
+						<span class="grid-legend grid-tool-busy" aria-hidden="true"></span>
+						{{ selected_tool.name }} reservations/outages
+					</button>
+					<button type="button" class="grid-legend-toggle" data-grid-class="grid-outage" aria-pressed="true">
+						<span class="grid-legend grid-outage" aria-hidden="true"></span>
+						Scheduled outages
+					</button>
+					<button type="button" class="grid-legend-toggle" data-grid-class="grid-other-reservation" aria-pressed="true">
+						<span class="grid-legend grid-other-reservation" aria-hidden="true"></span>
+						Your other reservations
+					</button>
 				</p>
 				<div class="schedule-grid-wrapper" tabindex="0" role="region" aria-label="Tool reservation schedule">
 					<div class="schedule-grid-time-axis">
@@ -387,6 +416,21 @@ $(function() {
 	$('.available-slot-row').on('mouseleave blur', function()
 	{
 		removeSlotPreview();
+	});
+});
+</script>
+
+<script>
+$(function()
+{
+	$('.grid-legend-toggle').on('click', function()
+	{
+		var button = $(this);
+		var isShown = button.attr('aria-pressed') === 'true';
+		var gridClass = button.attr('data-grid-class');
+
+		button.attr('aria-pressed', isShown ? 'false' : 'true');
+		$('.schedule-grid-event.' + gridClass).toggleClass('grid-event-hidden', isShown);
 	});
 });
 </script>
