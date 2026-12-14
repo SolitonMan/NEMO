@@ -142,6 +142,30 @@
 	.closed-request-row {
 		transition: opacity 0.2s;
 	}
+
+	.table th.sortable {
+		color: #337ab7;
+		text-decoration: underline;
+		cursor: pointer;
+		transition: color 0.2s;
+	}
+
+		.table th.sortable:hover,
+		.table th.sortable:focus {
+			color: #23527c;
+			outline: 2px solid #23527c;
+			outline-offset: 2px;
+		}
+
+	.table th.sorted-asc::after {
+		content: " \25B2";
+		font-size: 12px;
+	}
+
+	.table th.sorted-desc::after {
+		content: " \25BC";
+		font-size: 12px;
+	}
 </style>
 {% endblock %}
 
@@ -168,16 +192,16 @@
 	<thead>
 		<tr>
 			<th></th>
-			<th>Case #</th>
-			<th>Core</th>
-			<th>Request Date</th>
-			<th>User</th>
-			<th>Service Type</th>
-			<th>Training / Service</th>
-			<th>Assignee</th>
-			<th>Description</th>
-			<th>Requirement Completion Progress</th>
-			<th>Action</th>
+			<th class="sortable" scope="col" tabindex="0" data-sort-column="1" aria-sort="none">Case #</th>
+			<th class="sortable" scope="col" tabindex="0" data-sort-column="2" aria-sort="none">Core</th>
+			<th class="sortable" scope="col" tabindex="0" data-sort-column="3" aria-sort="none">Request Date</th>
+			<th class="sortable" scope="col" tabindex="0" data-sort-column="4" aria-sort="none">User</th>
+			<th class="sortable" scope="col" tabindex="0" data-sort-column="5" aria-sort="none">Service Type</th>
+			<th class="sortable" scope="col" tabindex="0" data-sort-column="6" aria-sort="none">Training / Service</th>
+			<th class="sortable" scope="col" tabindex="0" data-sort-column="7" aria-sort="none">Assignee</th>
+			<th class="sortable" scope="col" tabindex="0" data-sort-column="8" aria-sort="none">Description</th>
+			<th scope="col">Requirement Completion Progress</th>
+			<th scope="col">Action</th>
 		</tr>
 	</thead>
 	<tbody>
@@ -329,15 +353,15 @@
 <table class="table" id="closed-requests-table">
 	<thead>
 		<tr>
-			<th>Case #</th>
-			<th>Core</th>
-			<th>Project #</th>
-			<th>User</th>
-			<th>Service Type</th>
-			<th>Training Request</th>
-			<th>Assignee</th>
-			<th>Description</th>
-			<th>Action</th>
+			<th class="sortable" scope="col" tabindex="0" data-sort-column="0" aria-sort="none">Case #</th>
+			<th class="sortable" scope="col" tabindex="0" data-sort-column="1" aria-sort="none">Core</th>
+			<th class="sortable" scope="col" tabindex="0" data-sort-column="2" aria-sort="none">Project #</th>
+			<th class="sortable" scope="col" tabindex="0" data-sort-column="3" aria-sort="none">User</th>
+			<th class="sortable" scope="col" tabindex="0" data-sort-column="4" aria-sort="none">Service Type</th>
+			<th class="sortable" scope="col" tabindex="0" data-sort-column="5" aria-sort="none">Training Request</th>
+			<th class="sortable" scope="col" tabindex="0" data-sort-column="6" aria-sort="none">Assignee</th>
+			<th class="sortable" scope="col" tabindex="0" data-sort-column="7" aria-sort="none">Description</th>
+			<th scope="col">Action</th>
 		</tr>
 	</thead>
 	<tbody>
@@ -468,6 +492,134 @@ document.getElementById('confirmCancelBtn').onclick = function() {
 			}
 		}
 
+		function setupTableSorting(tableId, keepRequirementRowsPaired) {
+			var table = document.getElementById(tableId);
+			if (!table) return;
+
+			var headers = table.querySelectorAll('thead th.sortable');
+			var currentColumn = null;
+			var sortDirection = 'asc';
+
+			function resetHeaderState() {
+				headers.forEach(function (header) {
+					header.classList.remove('sorted-asc', 'sorted-desc');
+					header.setAttribute('aria-sort', 'none');
+				});
+			}
+
+			function getSortValue(row, columnIndex) {
+				var cell = row.children[columnIndex];
+				return cell ? cell.textContent.trim() : '';
+			}
+
+			function compareRows(leftRow, rightRow, columnIndex) {
+				var leftValue = getSortValue(leftRow, columnIndex).toLocaleLowerCase();
+				var rightValue = getSortValue(rightRow, columnIndex).toLocaleLowerCase();
+
+				if (!leftValue && !rightValue) return 0;
+				if (!leftValue) return 1;
+				if (!rightValue) return -1;
+
+				var comparison = leftValue.localeCompare(rightValue, undefined, {
+					sensitivity: 'base',
+					numeric: true
+				});
+
+				return sortDirection === 'asc' ? comparison : -comparison;
+			}
+
+			function collapseOpenRequirementRows() {
+				if (!keepRequirementRowsPaired) return;
+
+				table.querySelectorAll('.requirements-row').forEach(function (detailsRow) {
+					detailsRow.style.display = 'none';
+				});
+
+				table.querySelectorAll('.request-row').forEach(function (primaryRow) {
+					var icon = primaryRow.querySelector('.glyphicon');
+					if (icon) {
+						icon.classList.remove('glyphicon-chevron-down');
+						icon.classList.add('glyphicon-chevron-right');
+					}
+				});
+			}
+
+			function sortTable(columnIndex) {
+				var tbody = table.tBodies[0];
+				if (!tbody) return;
+
+				var primaryRows = [];
+				Array.prototype.forEach.call(tbody.children, function (row) {
+					if (keepRequirementRowsPaired) {
+						if (row.classList.contains('request-row')) {
+							primaryRows.push(row);
+						}
+					} else if (row.classList.contains('closed-request-row')) {
+						primaryRows.push(row);
+					}
+				});
+
+				primaryRows.sort(function (leftRow, rightRow) {
+					return compareRows(leftRow, rightRow, columnIndex);
+				});
+
+				if (keepRequirementRowsPaired) {
+					primaryRows.forEach(function (primaryRow) {
+						var requestId = primaryRow.getAttribute('data-request-id');
+						var detailsRow = table.querySelector(
+							'tbody > .requirements-row[data-request-id="' + requestId + '"]'
+						);
+
+						tbody.appendChild(primaryRow);
+						if (detailsRow) {
+							tbody.appendChild(detailsRow);
+						}
+					});
+
+					collapseOpenRequirementRows();
+				} else {
+					primaryRows.forEach(function (primaryRow) {
+						tbody.appendChild(primaryRow);
+					});
+				}
+
+				applyFilters();
+			}
+
+			headers.forEach(function (header) {
+				function activateSort() {
+					var columnIndex = parseInt(header.getAttribute('data-sort-column'), 10);
+
+					if (currentColumn === columnIndex) {
+						sortDirection = sortDirection === 'asc' ? 'desc' : 'asc';
+					} else {
+						currentColumn = columnIndex;
+						sortDirection = 'asc';
+					}
+
+					resetHeaderState();
+
+					header.classList.add(
+						sortDirection === 'asc' ? 'sorted-asc' : 'sorted-desc'
+					);
+					header.setAttribute(
+						'aria-sort',
+						sortDirection === 'asc' ? 'ascending' : 'descending'
+					);
+
+					sortTable(columnIndex);
+				}
+
+				header.addEventListener('click', activateSort);
+				header.addEventListener('keydown', function (event) {
+					if (event.key === 'Enter' || event.key === ' ') {
+						event.preventDefault();
+						activateSort();
+					}
+				});
+			});
+		}
+
 		function applyFilters() {
 			var openFilterText = openFilterInput.value.toLowerCase();
 			var closedFilterText = closedFilterInput.value.toLowerCase();
@@ -494,6 +646,7 @@ document.getElementById('confirmCancelBtn').onclick = function() {
 				if (!showByToggle) {
 					$row.hide();
 					$detailsRow.hide();
+					$icon.removeClass('glyphicon-chevron-down').addClass('glyphicon-chevron-right');
 					return;
 				}
 
@@ -555,7 +708,7 @@ document.getElementById('confirmCancelBtn').onclick = function() {
 					var description = ($row.data('description') || '').toString().toLowerCase();
 
 					showByFilter = caseNum.includes(closedFilterText) ||
-						core.includes(openFilterText) ||
+						core.includes(closedFilterText) ||
 						projectNum.includes(closedFilterText) ||
 						userName.includes(closedFilterText) ||
 						serviceType.includes(closedFilterText) ||
@@ -611,31 +764,43 @@ document.getElementById('confirmCancelBtn').onclick = function() {
 		btnAssigned.addEventListener('click', function () {
 			showAllRequests = false;
 			updateToggleButtons();
+			setupTableSorting('open-requests-table', true);
+			setupTableSorting('closed-requests-table', false);
 			applyFilters();
 		});
 
 		btnAll.addEventListener('click', function () {
 			showAllRequests = true;
 			updateToggleButtons();
+			setupTableSorting('open-requests-table', true);
+			setupTableSorting('closed-requests-table', false);
 			applyFilters();
 		});
 
 		openFilterInput.addEventListener('input', function () {
+			setupTableSorting('open-requests-table', true);
+			setupTableSorting('closed-requests-table', false);
 			applyFilters();
 		});
 
 		closedFilterInput.addEventListener('input', function () {
+			setupTableSorting('open-requests-table', true);
+			setupTableSorting('closed-requests-table', false);
 			applyFilters();
 		});
 
 		openFilterClear.addEventListener('click', function () {
 			openFilterInput.value = '';
+			setupTableSorting('open-requests-table', true);
+			setupTableSorting('closed-requests-table', false);
 			applyFilters();
 			openFilterInput.focus();
 		});
 
 		closedFilterClear.addEventListener('click', function () {
 			closedFilterInput.value = '';
+			setupTableSorting('open-requests-table', true);
+			setupTableSorting('closed-requests-table', false);
 			applyFilters();
 			closedFilterInput.focus();
 		});
