@@ -516,6 +516,7 @@ class UserRelationship(models.Model):
 	user_1 = models.ForeignKey(User, related_name="upper_tier_role", on_delete=models.SET_NULL, null=True, help_text="The person who is the manager, superviser, PI, or other role higher in the structure")
 	user_2 = models.ForeignKey(User, related_name="lower_tier_role", on_delete=models.SET_NULL, null=True, help_text="The person who is the subordinate, supervisee, delegate or other role lower in the structure.")
 
+#Add ToolGroup table here
 
 class Tool(models.Model):
 	name = models.CharField(max_length=100, unique=True)
