@@ -41,32 +41,49 @@
 				<span class="help-block">Leave dates blank for an indefinite schedule.</span>
 			</div>
 
-			<fieldset>
-				<legend>Quick add with keyboard</legend>
-				<div class="form-inline">
-					<label for="quick-weekday">Day</label>
-					<select id="quick-weekday" class="form-control">
-						<option value="0">Monday</option>
-						<option value="1">Tuesday</option>
-						<option value="2">Wednesday</option>
-						<option value="3">Thursday</option>
-						<option value="4">Friday</option>
-						<option value="5">Saturday</option>
-						<option value="6">Sunday</option>
-					</select>
+			<p class="calendar-instructions">
+				Click and drag a time in the calendar, or use Quick Add.
+			</p>
 
-					<label for="quick-start" style="margin-left:10px">Start</label>
-					<input type="time" id="quick-start" class="form-control" step="1800" min="06:00" max="18:00" value="09:00">
+			<div class="quick-add-inline" role="group" aria-label="Quick add availability">
+				<strong>Quick add:</strong>
 
-					<label for="quick-end" style="margin-left:10px">End</label>
-					<input type="time" id="quick-end" class="form-control" step="1800" min="06:00" max="18:00" value="10:00">
+				<label for="quick-weekday">Day</label>
+				<select id="quick-weekday" class="form-control">
+					<option value="0">Monday</option>
+					<option value="1">Tuesday</option>
+					<option value="2">Wednesday</option>
+					<option value="3">Thursday</option>
+					<option value="4">Friday</option>
+					<option value="5">Saturday</option>
+					<option value="6">Sunday</option>
+				</select>
 
-					<button type="button" class="btn btn-primary" onclick="quickAdd()">Add</button>
-				</div>
-			</fieldset>
+				<label for="quick-start">Start</label>
+				<input type="time" id="quick-start" class="form-control" step="1800" min="06:00" max="18:00" value="09:00">
+
+				<label for="quick-end">End</label>
+				<input type="time" id="quick-end" class="form-control" step="1800" min="06:00" max="18:00" value="10:00">
+
+				<button type="button" class="btn btn-primary" onclick="quickAdd()">Add</button>
+			</div>
 
 			<div id="schedule-status" class="alert alert-danger" role="alert" aria-live="polite" style="display:none"></div>
-
+			<div class="availability-key" role="group" aria-label="Calendar item key">
+				<strong>Key:</strong>
+				<span>
+					<span class="key-swatch own-slot" aria-hidden="true"></span>
+					Your availability
+				</span>
+				<span>
+					<span class="key-swatch other-tool-slot" aria-hidden="true"></span>
+					Your availability for another tool
+				</span>
+				<span>
+					<span class="key-swatch other-staff-slot" aria-hidden="true"></span>
+					Another staff member's availability for this tool
+				</span>
+			</div>
 			<div class="schedule-scroll" tabindex="0" aria-label="Weekly training availability editor">
 				<div class="schedule-grid">
 					<div class="time-column">
@@ -193,6 +210,7 @@
 		opacity: 0.5;
 		pointer-events: none;
 		cursor: default;
+		color: #212529;
 	}
 
 	.availability-slot.other-tool-slot {
@@ -212,6 +230,58 @@
 		background: rgba(51, 122, 183, 0.35);
 		border: 2px dashed #245b89;
 		pointer-events: none;
+	}
+	.calendar-instructions {
+		margin: 10px 0 8px;
+	}
+
+	.quick-add-inline {
+		display: flex;
+		align-items: center;
+		gap: 8px;
+		margin-bottom: 10px;
+		white-space: nowrap;
+		overflow-x: auto;
+	}
+
+	.quick-add-inline label {
+		margin: 0;
+	}
+
+	.availability-key {
+		display: flex;
+		align-items: center;
+		flex-wrap: wrap;
+		gap: 12px;
+		margin: 10px 0;
+	}
+
+	.availability-key > span {
+		display: inline-flex;
+		align-items: center;
+	}
+
+	.key-swatch {
+		display: inline-block;
+		width: 18px;
+		height: 18px;
+		margin-right: 5px;
+		border: 2px solid #245b89;
+		border-radius: 3px;
+	}
+
+	.key-swatch.own-slot {
+		background: #337ab7;
+	}
+
+	.key-swatch.other-tool-slot {
+		background: #5cb85c;
+		border-color: #3d8b3d;
+	}
+
+	.key-swatch.other-staff-slot {
+		background: #f0ad4e;
+		border-color: #d58512;
 	}
 </style>
 
