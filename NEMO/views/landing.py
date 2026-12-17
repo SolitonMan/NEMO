@@ -10,10 +10,10 @@ from django.utils import timezone
 from django.views.decorators.http import require_GET, require_POST, require_http_methods
 from django.http import HttpResponseRedirect
 
-from NEMO.models import Alert, AreaAccessRecord, ConsumableWithdraw, LandingPageChoice, Reservation, Resource, StaffCharge, UsageEvent, User
+from NEMO.models import Alert, AreaAccessRecord, ConsumableWithdraw, LandingPageChoice, Reservation, Resource, StaffCharge, UsageEvent, User, UserServiceRequest, UserRequirementProgress, Requirement, ServiceType
 from NEMO.views.alerts import delete_expired_alerts
 from NEMO.views.area_access import able_to_self_log_in_to_area
-from NEMO.views.notifications import delete_expired_notifications, get_notificaiton_counts
+from NEMO.views.notifications import delete_expired_notifications, get_notification_counts
 from NEMO.views.remote_work import get_dummy_projects
 
 
@@ -76,6 +76,11 @@ def landing(request):
 		if User.objects.filter(pi_delegates=request.user).exists():
 			user_delegate = True
 
+	open_requirements = False
+	servicetype_names = ServiceType.objects.values_list('name', flat=True)
+	if UserRequirementProgress.objects.filter(user=request.user).exclude(Q(status='completed') | Q(requirement__name__in=servicetype_names)).exists():
+		open_requirements = True
+
 
 	dictionary = {
 		'now': timezone.now(),
@@ -84,7 +89,7 @@ def landing(request):
 		'upcoming_reservations': Reservation.objects.filter(user=request.user.id, end__gt=timezone.now(), cancelled=False, missed=False, shortened=False).exclude(tool_id__in=tools_in_use, start__lte=fifteen_minutes_from_now).order_by('start')[:3],
 		'disabled_resources': Resource.objects.filter(available=False),
 		'landing_page_choices': landing_page_choices,
-		'notification_counts': get_notificaiton_counts(request.user),
+		'notification_counts': get_notification_counts(request.user),
 		'self_log_in': able_to_self_log_in_to_area(request.user),
 		'active_area_access': active_area_access,
 		'contested_items': contested_items,
@@ -94,7 +99,7 @@ def landing(request):
 		'sc_count': sc_count,
 		'ar_count': ar_count,
 		'cw_count': cw_count,
-		'active_core_id': request.session.get('active_core_id'),
+		'open_requirements': open_requirements,
 	}
 	return render(request, 'landing.html', dictionary)
 

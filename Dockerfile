@@ -1,4 +1,4 @@
-FROM python:3.11
+FROM python:3.12-slim
 
 # Install LDAP support
 ARG DEBIAN_FRONTEND=noninteractive
@@ -7,6 +7,7 @@ RUN apt-get -y upgrade
 RUN apt-get install -y memcached telnet
 
 RUN pip install --upgrade pip
+RUN pip install setuptools
 
 # memcached seems to be needed for the microsoft auth or other supporting software
 RUN pip install python-memcached
@@ -15,7 +16,11 @@ RUN pip install python-memcached
 RUN pip install pytz
 
 # Install django_microsoft_auth
-RUN pip install django_microsoft_auth
+#RUN pip install django_microsoft_auth
+
+RUN apt-get update && apt-get install -y --no-install-recommends git && rm -rf /var/lib/apt/lists/*
+# Install entra_auth
+RUN pip install --no-cache-dir git+https://github.com/dms117/entra_auth.git@master
 
 # Install PostgreSQL support
 #RUN pip install psycopg2-binary
@@ -42,6 +47,15 @@ RUN pip install django-pymemcache
 
 # install bootstrap support
 RUN pip install django-widget-tweaks
+
+# install ckeditor 5
+RUN pip install django-ckeditor-5
+
+# install django JSON editor
+RUN pip install django-json-widget
+
+# install sanitization
+RUN pip install nh3
 
 # Intall NEMO (in the current directory) and Gunicorn
 COPY . /nemo/

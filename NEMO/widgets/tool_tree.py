@@ -3,107 +3,123 @@ from django.utils.safestring import mark_safe
 
 
 class ToolTree(Widget):
-	def render(self, name, value, attrs=None, renderer=None):
+	def render(self, name, value, attrs=None, renderer=None, selected_tool_id=None):
 		"""
 		This widget takes a list of tools and creates nested unordered lists in a hierarchical manner.
-		The parameters name and attrs are not used.
 		'value' is a dictionary which must contain a 'tools' key with a value that is a QuerySet of all tools to be put in the list.
-		A collection of unordered HTML lists is returned with various callbacks and properties attached to each nested element.
-
-		For a more concrete example, suppose the following tools are input to the tool tree:
-		Packaging/Dicing Saw
-		Chemical Vapor Deposition/PECVD
-		Gen Furnaces/Sinter
-
-		The following unordered HTML list would be produced:
-		<ul>
-			<li>
-				<a href="javascript:void(0);" onclick="on_tool_tree_click($(this.nextSibling))" class="node">Packaging</a>
-				<ul class="collapsed">
-					<li><a href="javascript:void(0);" onclick="on_tool_tree_click($(this))" class="leaf node">Dicing saw</a></li>
-				</ul>
-			</li>
-			<li>
-				<a href="javascript:void(0);" onclick="on_tool_tree_click($(this.nextSibling))" class="node">Chemical Vapor Deposition</a>
-				<ul class="collapsed">
-					<li><a href="javascript:void(0);" onclick="on_tool_tree_click($(this))" class="leaf node">PECVD</a></li>
-				</ul>
-			</li>
-			<li>
-				<a href="javascript:void(0);" onclick="on_tool_tree_click($(this.nextSibling))" class="node">Gen Furnaces</a>
-				<ul class="collapsed">
-					<li><a href="javascript:void(0);" onclick="on_tool_tree_click($(this))" class="leaf node">Sinter</a></li>
-				</ul>
-			</li>
-		</ul>
+		'selected_tool_id' is the id of the currently selected tool, used for highlighting and expanding.
 		"""
 		tree = ToolTreeHelper(None)
 		for tool in value['tools']:
 			tree.add(tool.category + '/' + tool.name, tool.id)
-		return mark_safe(tree.render())
+		return mark_safe(tree.render(selected_tool_id))
 
 
 class ToolTreeHelper:
-	"""
-	This class reads in a textual representation of the organization of each laboratory tool and renders it to equivalent
-	unordered HTML lists.
-	"""
 	def __init__(self, name):
 		self.name = name
 		self.children = []
 		self.id = None
+		self.parent = None  # Track parent for expansion
 
 	def add(self, tool, identifier):
-		"""
-		This function takes as input a string representation of the tool in the organization hierarchy.
-		Example input might be "Imaging and Analysis/Microscopes/Zeiss FIB". The input is parsed with '/' as the
-		separator and the tool is added to the class' tree structure.
-		"""
 		part = tool.partition('/')
 		for child in self.children:
 			if child.name == part[0]:
 				child.add(part[2], identifier)
 				return
-		self.children.append(ToolTreeHelper(part[0]))
+		new_child = ToolTreeHelper(part[0])
+		new_child.parent = self
+		self.children.append(new_child)
 		if part[2] != '':
 			self.children[-1].add(part[2], identifier)
 		else:
 			self.children[-1].id = identifier
 
-	def render(self):
-		"""
-		This function cycles through the root node of the tool list and enumerates all the child nodes directly.
-		The function assumes that a tree structure of the tools has already been created by calling 'add(...)' multiple
-		times. A string of unordered HTML lists is returned.
-		"""
-		result = '<div class="nav nav-list" style="border: solid 1px grey; background-color:#f0f0f0; padding: 3px; width: 95%;">Current tool:<div id="current_tool_selection" style="font-weight: bold; color: green;"></div></div><hr/><div class="tool_tree_scrolling"><ul class="nav nav-list" id="tool_tree" style="display:none">'
+	def render(self, selected_tool_id=None):
+		# Find the path to the selected tool for expansion
+		selected_path = self._find_selected_path(selected_tool_id)
+		result = (
+			'<nav class="nav nav-list" style="border: solid 1px grey; background-color:#f0f0f0; padding: 3px; width: 95%;" aria-label="Tool tree navigation">'
+			'Current tool:<div id="current_tool_selection" style="font-weight: bold; color: green;" aria-live="polite"></div>'
+			'</nav>'
+			'<hr/>'
+			'<div class="tool_tree_scrolling" role="region" aria-label="Tool tree">'
+			'<ul class="nav nav-list" id="tool_tree" style="display:none">'
+		)
 		for child in self.children:
-			result += self.__render_helper(child, '')
+			result += self.__render_helper(child, '', selected_tool_id, selected_path)
 		result += '</ul></div>'
 		return result
 
-	def __render_helper(self, node, result):
-		"""
-		Recursively dive through the tree structure and convert it to unordered HTML lists.
-		Each node is output as an HTML list item. If the node has children then those are also output.
-		"""
+	def __render_helper(self, node, result, selected_tool_id, selected_path):
 		result += '<li>'
 		if node.__is_leaf():
-			result += f'<a href="javascript:void(0);" style="display: inline;" onclick="set_selected_item(this)" data-tool-id="{node.id}" data-type="tool link">{node.name}</a>'
-		if not node.__is_leaf():
-			result += f'<label class="tree-toggler nav-header"><div>{node.name}</div></label><ul class="nav nav-list tree" data-category="{node.name}">'
+			is_selected = str(node.id) == str(selected_tool_id)
+			aria_current = ' aria-current="true"' if is_selected else ''
+			result += (
+				f'<a href="javascript:void(0);" style="display: inline;" '
+				f'onclick="set_selected_item(this)" '
+				f'class="leaf node{" selected" if is_selected else ""}" data-tool-id="{node.id}" data-type="tool link" '
+				f'role="treeitem" tabindex="0" aria-label="{node.name}"{aria_current}>{node.name}</a>'
+			)
+		else:
+			check_node = node 
+			id_name = node.name 
+			while check_node.parent.name != None: 
+				id_name += '_' + check_node.parent.name 
+				check_node = check_node.parent
+			category_id = f"category-{self.__safe_id(id_name)}"
+			# Determine if this category should be expanded
+			should_expand = selected_path and node in selected_path
+			aria_expanded = 'true' if should_expand else 'false'
+			ul_class = "nav nav-list tree expanded" if should_expand else "nav nav-list tree collapsed"
+			ul_style = "display:block" if should_expand else "display:none"
+			icon_class = "glyphicon glyphicon-chevron-down" if should_expand else "glyphicon glyphicon-chevron-right"
+			onclick = f"toggle_tool_tree_category(this, '{category_id}')"
+			result += (
+				f'<button style="padding: 0px !important;" class="tree-toggler nav-header btn btn-link" aria-expanded="{aria_expanded}" aria-controls="{category_id}" '
+				f'onclick="{onclick}" '
+				f'type="button" tabindex="0" aria-label="Expand/collapse {node.name}">'
+				f'<span class="{icon_class}" aria-hidden="true"></span> '
+				f'{node.name}'
+				f'</button>'
+				f'<ul id="{category_id}" class="{ul_class}" data-category="{node.name}" role="group" style="{ul_style}">'
+			)
 			for child in node.children:
-				result = self.__render_helper(child, result)
+				result = self.__render_helper(child, result, selected_tool_id, selected_path)
 			result += '</ul>'
 		result += '</li>'
 		return result
 
 	def __is_leaf(self):
-		""" Test if this node is a leaf (i.e. an actual tool). If it is not then the node must be a tool category. """
 		return self.children == []
 
+	def __safe_id(self, name):
+		return ''.join(c if c.isalnum() else '-' for c in name)
+
+	def _find_selected_path(self, selected_tool_id):
+		"""
+		Returns a list of nodes from root to the selected tool node, or None if not found.
+		"""
+		if selected_tool_id is None:
+			return None
+		path = []
+		if self._find_path_helper(selected_tool_id, path):
+			return path
+		return None
+
+	def _find_path_helper(self, selected_tool_id, path):
+		if str(self.id) == str(selected_tool_id):
+			path.insert(0, self)
+			return True
+		for child in self.children:
+			if child._find_path_helper(selected_tool_id, path):
+				path.insert(0, self)
+				return True
+		return False
+
 	def __str__(self):
-		""" For debugging, output a string representation of the object in the form: <name [child1, child2, child3, ...]> """
 		result = str(self.name)
 		if not self.__is_leaf():
 			result += ' [' + ', '.join(str(child) for child in self.children) + ']'

@@ -4,12 +4,17 @@ from django.contrib.admin import register, widgets
 from django.contrib.admin.widgets import FilteredSelectMultiple
 from django.contrib.auth.models import Permission
 from django.utils import timezone
+from django.utils.html import format_html
 
-from microsoft_auth.models import MicrosoftAccount
-from microsoft_auth.admin import MicrosoftAccountAdmin
+from django_json_widget.widgets import JSONEditorWidget
+
+from django_ckeditor_5.widgets import CKEditor5Widget
+
+#from microsoft_auth.models import MicrosoftAccount
+#from microsoft_auth.admin import MicrosoftAccountAdmin
 
 from NEMO.actions import lock_selected_interlocks, synchronize_with_tool_usage, unlock_selected_interlocks
-from NEMO.models import Account, ActivityHistory, Alert, Area, AreaAccessRecord, AreaAccessRecordProject, BillingType, Comment, Configuration, ConfigurationHistory, Consumable, ConsumableOrder, ConsumableOrderItem, ConsumableUnit, ConsumableCategory, ConsumableType, ConsumableWithdraw, ContactInformation, ContactInformationCategory, ContestTransaction, ContestTransactionData, ContestTransactionNewData, Core, CreditCostCollector, Customization, Door, EmailLog, GlobalFlag, Interlock, InterlockCard, InterlockType, LandingPageChoice, LockBilling, MembershipHistory, News, Notification, NsfCategory, Organization, OrganizationType, PhysicalAccessLevel, PhysicalAccessLog, Project, Project2DCC, Reservation, ReservationConfiguration, ReservationProject, Resource, ResourceCategory, SafetyIssue, Sample, ScheduledOutage, ScheduledOutageCategory, StaffCharge, StaffChargeProject, Task, TaskCategory, TaskHistory, TaskStatus, Tool, TrainingSession, UsageEvent, UsageEventProject, User, UserType, UserProfile, UserProfileSetting
+from NEMO.models import Account, ActivityHistory, Alert, Area, AreaAccessRecord, AreaAccessRecordProject, AreaRequirement, BillingType, Comment, Configuration, ConfigurationHistory, Consumable, ConsumableOrder, ConsumableOrderItem, ConsumableUnit, ConsumableCategory, ConsumableType, ConsumableWithdraw, ContactInformation, ContactInformationCategory, ContestTransaction, ContestTransactionData, ContestTransactionNewData, Core, CreditCostCollector, Customization, Door, EmailLog, GlobalFlag, Interlock, InterlockCard, InterlockType, LandingPageChoice, LockBilling, MembershipHistory, News, Notification, NsfCategory, Organization, OrganizationType, PhysicalAccessLevel, PhysicalAccessLog, Project, Project2DCC, Requirement, Reservation, ReservationConfiguration, ReservationProject, Resource, ResourceCategory, SafetyIssue, Sample, ScheduledOutage, ScheduledOutageCategory, ServiceType, StaffCharge, StaffChargeProject, Task, TaskCategory, TaskHistory, TaskStatus, Tool, ToolRequirement, TrainingSession, UsageEvent, UsageEventProject, User, UserType, UserProfile, UserProfileSetting, UserRequirementProgress, ServiceTypeQuestion, UserServiceRequest, UserServiceRequestAnswer, TrainingAvailability
 from NEMO.utilities import send_mail
 from NEMO.views.customization import get_customization, get_media_file_contents
 
@@ -160,6 +165,15 @@ class ToolAdminForm(forms.ModelForm):
 		)
 	)
 
+	service_types = forms.ModelMultipleChoiceField(
+		queryset=ServiceType.objects.all(),
+		required=False,
+		widget=FilteredSelectMultiple(
+			verbose_name='Service Types',
+			is_stacked=False
+		)
+	)
+
 	def __init__(self, *args, **kwargs):
 		super().__init__(*args, **kwargs)
 		if self.instance.pk:
@@ -184,7 +198,7 @@ class ToolAdmin(admin.ModelAdmin):
 				(None, {'fields': ('name', 'category', 'core_id', 'credit_cost_collector'),}),
 				('Current state', {'fields': ('post_usage_questions', 'visible', 'operational'),}),
 				('Contact information', {'fields': ('primary_owner', 'backup_owners', 'notification_email_address', 'location', 'phone_number','infolink'),}),
-				('Usage policy', {'fields': ('qualification_duration', 'reservation_horizon', 'minimum_usage_block_time', 'maximum_usage_block_time', 'maximum_reservations_per_day', 'minimum_time_between_reservations', 'maximum_future_reservation_time', 'missed_reservation_threshold', 'requires_area_access', 'grant_physical_access_level_upon_qualification', 'grant_badge_reader_access_upon_qualification', 'interlocks', 'allow_delayed_logoff', 'reservation_required', 'allow_autologout'),}),
+				('Usage policy', {'fields': ('qualification_duration', 'reservation_horizon', 'minimum_usage_block_time', 'maximum_usage_block_time', 'maximum_reservations_per_day', 'minimum_time_between_reservations', 'maximum_future_reservation_time', 'missed_reservation_threshold', 'requires_area_access', 'grant_physical_access_level_upon_qualification', 'grant_badge_reader_access_upon_qualification', 'interlocks', 'allow_delayed_logoff', 'reservation_required', 'allow_autologout','service_types'),}),
 				('Dependencies', {'fields': ('required_resources', 'nonrequired_resources'),}),
 			)
 		else:
@@ -192,7 +206,7 @@ class ToolAdmin(admin.ModelAdmin):
 				(None, {'fields': ('name', 'category', 'core_id'),}),
 				('Current state', {'fields': ('visible', 'operational'),}),
 				('Contact information', {'fields': ('primary_owner', 'backup_owners', 'notification_email_address', 'location', 'phone_number','infolink'),}),
-				('Usage policy', {'fields': ('reservation_horizon', 'minimum_usage_block_time', 'maximum_usage_block_time', 'maximum_reservations_per_day', 'minimum_time_between_reservations', 'maximum_future_reservation_time', 'missed_reservation_threshold', 'requires_area_access', 'grant_physical_access_level_upon_qualification', 'grant_badge_reader_access_upon_qualification', 'interlocks', 'allow_delayed_logoff', 'reservation_required', 'allow_autologout'),}),
+				('Usage policy', {'fields': ('reservation_horizon', 'minimum_usage_block_time', 'maximum_usage_block_time', 'maximum_reservations_per_day', 'minimum_time_between_reservations', 'maximum_future_reservation_time', 'missed_reservation_threshold', 'requires_area_access', 'grant_physical_access_level_upon_qualification', 'grant_badge_reader_access_upon_qualification', 'interlocks', 'allow_delayed_logoff', 'reservation_required', 'allow_autologout','service_types'),}),
 				('Dependencies', {'fields': ('required_resources', 'nonrequired_resources'),}),
 			)
 		return super().change_view(request, object_id, form_url, extra_context)
@@ -222,30 +236,28 @@ class ToolAdmin(admin.ModelAdmin):
 	def has_delete_permission(self, request, obj=None):
 		return False
 
-#@register(MicrosoftAccount)
-class UpdatedMicrosoftAccountAdmin(MicrosoftAccountAdmin):
-	list_display = ('id', 'microsoft_id', 'user')
-	search_fields = ('microsoft_id', 'user__username', 'user__last_name', 'user__first_name')
 
-	def has_delete_permission(self, request, obj=None):
+class TrainingSessionReservationInline(admin.TabularInline):
+	model = Reservation
+	fk_name = 'training_session'
+	extra = 0
+	fields = ('tool', 'start', 'end', 'user')
+	readonly_fields = ('tool', 'start', 'end', 'user')
+	can_delete = False
+
+	def has_add_permission(self, request, obj=None):
 		return False
 
-admin.site.unregister(MicrosoftAccount)
-admin.site.register(MicrosoftAccount, UpdatedMicrosoftAccountAdmin)
 
 @register(TrainingSession)
 class TrainingSessionAdmin(admin.ModelAdmin):
-	list_display = ('id', 'trainer', 'trainee', 'tool', 'project', 'type', 'date', 'duration', 'qualified')
-	list_filter = ('qualified', 'date', 'type')
+	list_display = ('id', 'trainer', 'type', 'date')
+	list_filter = ('type', 'date')
 	date_hierarchy = 'date'
 
-	search_fields = ('trainee__first_name','trainee__last_name','trainer__first_name','trainer__last_name','project__project_number')
-	autocomplete_fields = ['trainer', 'trainee', 'tool', 'project']
-
-	def formfield_for_foreignkey(self, db_field, request, **kwargs):
-		if db_field.name == "project":
-			kwargs["queryset"] = Project.objects.filter(active=True,end_date__gte=timezone.now().date()).order_by('project_number')
-		return super(TrainingSessionAdmin, self).formfield_for_foreignkey(db_field, request, **kwargs)
+	search_fields = ('trainer__first_name', 'trainer__last_name', 'notes')
+	autocomplete_fields = ['trainer']
+	inlines = [TrainingSessionReservationInline]
 
 	def has_delete_permission(self, request, obj=None):
 		return False
@@ -344,7 +356,7 @@ class AreaAccessRecordProjectAdmin(admin.ModelAdmin):
 
 @register(Configuration)
 class ConfigurationAdmin(admin.ModelAdmin):
-	list_display = ('id', 'tool', 'name', 'qualified_users_are_maintainers', 'display_priority', 'exclude_from_configuration_agenda')
+	list_display = ('id', 'tool', 'name', 'is_active', 'qualified_users_are_maintainers', 'display_priority', 'exclude_from_configuration_agenda')
 	filter_horizontal = ('maintainers',)
 
 	search_fields = ('tool__name', 'name', 'consumable__name')
@@ -838,11 +850,11 @@ if admin.site.is_registered(User):
 class UserAdmin(admin.ModelAdmin):
 	filter_horizontal = ('groups', 'user_permissions', 'projects', 'projects2dcc', 'physical_access_levels', 'pi_delegates', 'watching')
 	fieldsets = (
-		('Personal information', {'fields': ('first_name', 'last_name', 'username', 'email', 'badge_number', 'type', 'domain', 'credit_cost_collector', 'core_ids', 'contact', 'projects', 'projects2dcc', 'watching', 'user_comment')}),
+		('Personal information', {'fields': ('first_name', 'last_name', 'username', 'email', 'preferred_email','badge_number', 'type', 'domain', 'credit_cost_collector', 'core_ids', 'contact', 'projects', 'projects2dcc', 'watching', 'user_shareable_calendar_link','user_comment')}),
 		('Permissions', {'fields': ('is_active', 'is_staff', 'is_technician', 'is_superuser', 'training_required', 'groups', 'user_permissions', 'physical_access_levels', 'pi_delegates')}),
 		('Important dates', {'fields': ('date_joined', 'last_login', 'access_expiration')}),
 	)
-	search_fields = ('first_name', 'last_name', 'username', 'email')
+	search_fields = ('first_name', 'last_name', 'username', 'email', 'preferred_email')
 	list_display = ('first_name', 'last_name', 'username', 'email', 'is_active', 'is_staff', 'is_superuser', 'date_joined', 'last_login')
 	list_filter = ('is_active','groups')
 	autocomplete_fields = ['contact']
@@ -1067,6 +1079,7 @@ class PermissionAdmin(admin.ModelAdmin):
 @register(Core)
 class CoreAdmin(admin.ModelAdmin):
 	list_display = ('id', 'name')
+	search_fields = ('name',)
 
 	def has_delete_permission(self, request, obj=None):
 		return False
@@ -1166,3 +1179,147 @@ class SampleAdmin(admin.ModelAdmin):
 
 	def has_delete_permission(self, request, obj=None):
 		return False
+
+class RequirementAdminForm(forms.ModelForm):
+	description = forms.CharField(
+		widget=CKEditor5Widget(config_name='extends'),
+		required=False,
+		help_text="Formatted instructions for this requirement. HTML will be sanitized for security."
+	)
+
+	class Meta:
+		model = Requirement
+		fields = '__all__'
+
+@register(Requirement)
+class RequirementAdmin(admin.ModelAdmin):
+	list_display = ('name', 'retrain_interval_days', 'expected_completion_time', 'login_requirement_flag')
+	list_filter = ('login_requirement_flag', 'automated_update')
+	search_fields = ('name', 'description')
+	form = RequirementAdminForm
+	
+	fieldsets = (
+		(None, {
+			'fields': ('name', 'description', 'resource_link', 'resource_link_name')
+		}),
+		('Configuration', {
+			'fields': ('retrain_interval_days', 'notification_interval', 'expected_completion_time', 'logical_order')
+		}),
+		('System Settings', {
+			'fields': ('login_requirement_flag', 'automated_update', 'autocompleted', 'auto_include', 'prerequisites'),
+			'classes': ('collapse',)
+		}),
+	)
+
+	def has_delete_permission(self, request, obj=None):
+		return False
+
+@admin.register(UserRequirementProgress)
+class UserRequirementProgressAdmin(admin.ModelAdmin):
+	list_display = ('user', 'requirement', 'status', 'completed_on', 'expires_on', 'last_notified')
+	search_fields = ('user__username', 'user__first_name', 'user__last_name', 'requirement__name')
+	list_filter = ('status', 'expires_on')
+
+@admin.register(ServiceType)
+class ServiceTypeAdmin(admin.ModelAdmin):
+	list_display = ('name', 'active', 'core', 'logical_order')
+	search_fields = ('name', 'core__name')
+	filter_horizontal = ('requirements',)
+	autocomplete_fields = ['principle_assignee', 'secondary_assignee']
+
+
+@admin.register(UserServiceRequest)
+class UserServiceRequestAdmin(admin.ModelAdmin):
+	list_display = ('user', 'service_type', 'status', 'assignee', 'project')
+	search_fields = ('user__username', 'user__first_name', 'user__last_name', 'service_type__name')
+	autocomplete_fields = ['assignee', 'tool', 'service_type']
+
+
+class ServiceTypeQuestionForm(forms.ModelForm):
+	class Meta:
+		model = ServiceTypeQuestion
+		fields = '__all__'
+		widgets = {
+			'choices_json': JSONEditorWidget(options={'mode': 'code', 'modes': ['code', 'tree']}),
+			'validation_rules': JSONEditorWidget(options={'mode': 'code', 'modes': ['code', 'tree']}),
+		}
+
+@admin.register(ServiceTypeQuestion)
+class ServiceTypeQuestionAdmin(admin.ModelAdmin):
+	form = ServiceTypeQuestionForm
+	list_display = ['order', 'question_text', 'service_type', 'field_name', 'field_type', 'is_required', 'is_active', 'has_children']
+	list_filter = ['service_type', 'field_type', 'is_required', 'is_active', 'created']
+	search_fields = ['question_text', 'field_name', 'help_text']
+	ordering = ['service_type', 'order']
+	
+	fieldsets = (
+		('Basic Information', {
+			'fields': ('service_type', 'question_text', 'field_name', 'field_type', 'order')
+		}),
+		('Display Options', {
+			'fields': ('help_text', 'placeholder', 'is_required', 'is_active')
+		}),
+		('Field Options', {
+			'fields': ('choices_json', 'validation_rules'),
+			'description': 'For select/radio/multiselect fields, provide choices as JSON array'
+		}),
+		('Conditional Logic', {
+			'fields': ('parent_question', 'trigger_value'),
+			'classes': ('collapse',),
+			'description': 'Show this question only when parent question has specific value'
+		}),
+		('Metadata', {
+			'fields': ('created', 'updated'),
+			'classes': ('collapse',),
+		}),
+	)
+	
+	readonly_fields = ['created', 'updated']
+	
+	def has_children(self, obj):
+		count = obj.child_questions.count()
+		if count > 0:
+			return format_html('<span style="color: green;">({})</span>', count)
+		return '-'
+	has_children.short_description = 'Has Conditional Questions'
+	
+	def get_queryset(self, request):
+		qs = super().get_queryset(request)
+		return qs.select_related('service_type', 'parent_question').prefetch_related('child_questions')
+	
+	def formfield_for_foreignkey(self, db_field, request, **kwargs):
+		if db_field.name == "service_type":
+			kwargs["queryset"] = ServiceType.objects.order_by('name')
+		return super(ServiceTypeQuestionAdmin, self).formfield_for_foreignkey(db_field, request, **kwargs)
+
+
+@admin.register(UserServiceRequestAnswer)
+class UserServiceRequestAnswerAdmin(admin.ModelAdmin):
+	list_display = ['user_service_request', 'question_text', 'display_value', 'created']
+	list_filter = ['question__service_type', 'created']
+	search_fields = ['user_service_request__id', 'question__question_text', 'answer_text']
+	readonly_fields = ['created', 'updated']
+	
+	def question_text(self, obj):
+		return obj.question.question_text
+	question_text.short_description = 'Question'
+	
+	def display_value(self, obj):
+		return obj.get_display_value()
+	display_value.short_description = 'Answer'
+	
+
+@register(TrainingAvailability)
+class TrainingAvailabilityAdmin(admin.ModelAdmin):
+	list_display = ("staff", "tool", "weekday", "start_time", "end_time", "start_date", "end_date")
+	list_filter = ("tool", "weekday")
+	autocomplete_fields = ["tool"]
+	exclude = ("staff",)
+
+	def get_queryset(self, request):
+		return super().get_queryset(request).filter(staff=request.user)
+
+	def save_model(self, request, obj, form, change):
+		obj.staff = request.user
+		obj.updated = timezone.now()
+		super().save_model(request, obj, form, change)

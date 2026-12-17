@@ -118,7 +118,7 @@ def create_or_modify_tool(request, tool_id):
 			tmp =None
 			pqd = None
 
-		dictionary['probationary_qualifications'] = tmp
+		dictionary['probationary_qualifications'] = probationary_qualifications
 		dictionary['pqd'] = pqd
 		dictionary['users'] = User.objects.filter(is_active=True, projects__active=True).distinct()
 		dictionary['tool'] = tool
@@ -229,7 +229,7 @@ def tool_control(request, tool_id=None, qualified_only=None, core_only=None):
 
 	# The tool-choice sidebar only needs to be rendered for desktop devices, not mobile devices.
 	if request.device == 'desktop':
-		dictionary['rendered_tool_tree_html'] = ToolTree().render(None, {'tools': tools})
+		dictionary['rendered_tool_tree_html'] = ToolTree().render(None, {'tools': tools}, selected_tool_id=tool_id)
 
 	return render(request, 'tool_control/tool_control.html', dictionary)
 
@@ -340,7 +340,7 @@ def tool_status(request, tool_id):
 	tool.update_post_usage_questions()
 
 	# Staff need the user list to be able to qualify users for the tool.
-	if request.user.is_staff or ProbationaryQualifications.objects.filter(tool=tool, user=request.user, disabled=False).exists():
+	if request.user.is_staff or ProbationaryQualifications.objects.filter(user=request.user, tool=tool, disabled=False).exists():
 		dictionary['probationary_qualifications'] = ProbationaryQualifications.objects.filter(tool=tool)
 		dictionary['users'] = User.objects.filter(is_active=True, projects__active=True).distinct()
 	return render(request, 'tool_control/tool_status.html', dictionary)
@@ -1323,8 +1323,8 @@ def save_usage_event(request):
 			msg = 'The start date and end date are required to save an ad hoc usage event.'
 			raise Exception(msg)
 
-		logger.error(str(ad_hoc_start))
-		logger.error(str(ad_hoc_end))
+		#logger.error(str(ad_hoc_start))
+		#logger.error(str(ad_hoc_end))
 
 		ad_hoc_start = parse_datetime(ad_hoc_start)
 		ad_hoc_start = ad_hoc_start.astimezone(timezone.get_current_timezone())

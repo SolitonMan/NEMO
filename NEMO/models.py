@@ -1,5 +1,6 @@
 import datetime
 import json
+import nh3
 import socket
 import struct
 import requests
@@ -12,7 +13,9 @@ from django.contrib import auth
 from django.contrib.auth.models import BaseUserManager, Group, Permission
 from django.contrib.contenttypes.fields import GenericForeignKey, GenericRelation
 from django.contrib.contenttypes.models import ContentType
+from django.core.exceptions import ValidationError
 from django.core.mail import send_mail
+from django.core.validators import validate_email
 from django.db import models
 from django.db.models import Q, Subquery
 from django.db.models.signals import pre_delete
@@ -119,8 +122,8 @@ class User(models.Model):
 	credit_cost_collector = models.ForeignKey('CreditCostCollector', on_delete=models.SET_NULL, null=True, blank=True, related_name='user_credit_account')
 
 	user_comment = models.TextField(null=True, blank=True)
-	## multiple project and user UsageEvents
-	#events = model.ManyToManyField(UsageEvent, through='UsageEventProject')
+	user_shareable_calendar_link = models.CharField(max_length=4000, null=True, blank=True)
+	preferred_email = models.EmailField(blank=True, verbose_name='preferred email address')
 
 	def has_perm(self, perm, obj=None):
 		"""
@@ -182,6 +185,20 @@ class User(models.Model):
 		""" Sends an email to this user. """
 		send_mail(subject=subject, message='', from_email=from_email, recipient_list=[self.email], html_message=message)
 		#send_mail(subject, message, from_email, [self.email], html_message=message)
+
+	@property
+	def get_preferred_email(self):
+		"""
+		Returns the user's preferred_email if it is set and passes validation,
+		otherwise falls back to the user's primary email address.
+		"""
+		if self.preferred_email:
+			try:
+				validate_email(self.preferred_email)
+				return self.preferred_email
+			except ValidationError:
+				pass
+		return self.email
 
 	def get_full_name(self):
 		fname = ""
@@ -315,6 +332,139 @@ class UserProfileSetting(models.Model):
 	def __str__(self):
 		return str(self.name)
 
+class Requirement(models.Model):
+	name = models.CharField(max_length=255)
+	description = models.TextField(blank=True)
+	resource_link = models.URLField(blank=True, null=True, max_length=1000)  # Optional: link to training/resource
+	resource_link_name = models.CharField(max_length=500, null=True, blank=True, default=None)
+	retrain_interval_days = models.PositiveIntegerField(default=0, blank=True, null=True)  # Days until expiration
+	notification_interval = models.PositiveIntegerField(default=7, blank=True, null=True)  # After status update how many days until notification
+	created = models.DateTimeField(auto_now_add=True,null=True)
+	updated = models.DateTimeField(null=True)
+	expected_completion_time = models.PositiveIntegerField(default=None, blank=True, null=True, help_text="Expected time to complete this requirement in minutes.")
+	login_requirement_flag = models.BooleanField(default=False, help_text="Checked if this requirement is used during login to see if this is a new user and the requirements are automatically added")
+	automated_update = models.BooleanField(default=False, help_text="Checked if this requirement is automatically updated by an external system")
+	prerequisites = models.TextField(blank=True)
+	logical_order = models.PositiveIntegerField(blank=True, null=True)
+	autocompleted = models.BooleanField(default=False, help_text="Checked if this requirement is added with a status of completed in UserRequirementProgress")
+	auto_include = models.BooleanField(default=False, help_text="Checked when a requirement doesn't require some sort of approval before assignement")
+
+	def __str__(self):
+		return self.name
+
+	def save(self, *args, **kwargs):
+		# Sanitize HTML content before saving to prevent XSS
+		if self.description:
+			# Define allowed tags and attributes for accessibility compliance
+			allowed_tags = {
+				'p', 'br', 'strong', 'em', 'u', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6',
+				'ul', 'ol', 'li', 'a', 'blockquote', 'code', 'pre',
+				'table', 'thead', 'tbody', 'tr', 'th', 'td', 'img', 'span', 'div'
+			}
+			allowed_attributes = {
+				'a': {'href', 'title', 'target'},  # Removed 'rel' from here
+				'img': {'src', 'alt', 'title', 'width', 'height'},  # alt is required for accessibility
+				'table': {'summary'},  # For accessibility
+				'th': {'scope'},  # For accessibility
+				'*': {'class', 'id', 'aria-label', 'aria-describedby', 'role'}  # ARIA attributes for accessibility
+			}
+			self.description = nh3.clean(
+				self.description,
+				tags=allowed_tags,
+				attributes=allowed_attributes,
+				link_rel='noopener noreferrer'  # Automatically adds safe rel attribute to all links
+			)
+		super().save(*args, **kwargs)
+
+class ToolRequirement(models.Model):
+	tool = models.ForeignKey('Tool', on_delete=models.CASCADE)
+	requirement = models.ForeignKey('Requirement', on_delete=models.CASCADE)
+	created = models.DateTimeField(auto_now_add=True,null=True)
+	updated = models.DateTimeField(null=True)
+
+	class Meta:
+		unique_together = ('tool', 'requirement')
+
+class AreaRequirement(models.Model):
+	area = models.ForeignKey('Area', on_delete=models.CASCADE)
+	requirement = models.ForeignKey('Requirement', on_delete=models.CASCADE)
+	created = models.DateTimeField(auto_now_add=True,null=True)
+	updated = models.DateTimeField(null=True)
+
+	class Meta:
+		unique_together = ('area', 'requirement')
+
+
+class UserServiceRequest(models.Model):
+	user = models.ForeignKey('User', on_delete=models.CASCADE)
+	service_type = models.ForeignKey('ServiceType', on_delete=models.CASCADE, null=True, blank=True)
+	tool = models.ForeignKey('Tool', on_delete=models.CASCADE, null=True, blank=True)
+	created = models.DateTimeField(auto_now_add=True, null=True)
+	updated = models.DateTimeField(null=True, blank=True)
+	status = models.CharField(default='OPEN', max_length=32)
+	description = models.TextField(null=True, blank=True)
+	project = models.ForeignKey('Project', on_delete=models.SET_NULL, null=True, blank=True)
+	pi_user = models.ForeignKey('User', on_delete=models.SET_NULL, null=True, blank=True, related_name='pi_for_service_request')
+	core = models.ForeignKey('Core', on_delete=models.SET_NULL, null=True, blank=True)
+	case_number = models.CharField(max_length=255, null=True, blank=True)
+	training_request = models.BooleanField(default=False,blank=True)
+	training_approved = models.BooleanField(default=False,blank=True)
+	owner = models.CharField(default=None, null=True, blank=True, max_length=255)
+	assignee = models.ForeignKey('User', on_delete=models.CASCADE, null=True, blank=True, related_name='service_assignee')
+	cancelled_by = models.ForeignKey('User', on_delete=models.CASCADE, null=True, blank=True, related_name='usr_cancelled_by')
+	cancellation_reason = models.TextField(null=True, blank=True)
+
+	class Meta:
+		constraints = [
+			models.CheckConstraint(
+				name="either_tool_or_service",
+				check=~(Q(tool__isnull=True) & Q(service_type__isnull=True)),
+			)
+		]
+	
+	def get_answers_dict(self):
+		"""Return all answers as a dictionary keyed by field_name"""
+		answers = {}
+		for answer in self.dynamic_answers.select_related('question').order_by('question__order').all():
+			answers[answer.question.field_name] = {
+				'question_text': answer.question.question_text,
+				'value': answer.answer_text,
+				'display_value': answer.get_display_value(),
+				'field_type': answer.question.field_type,
+			}
+		return answers
+	
+	def get_answers_json(self):
+		"""Return all answers as JSON string for SQL Server sync"""
+		return json.dumps(self.get_answers_dict())
+
+
+
+class UserRequirementProgress(models.Model):
+	user = models.ForeignKey(User, on_delete=models.CASCADE)
+	requirement = models.ForeignKey('Requirement', on_delete=models.CASCADE)
+	status = models.CharField(
+		max_length=32,
+		choices=[
+			('not_started', 'Not Started'),
+			('in_progress', 'In Progress'),
+			('completed', 'Completed'),
+			('expired', 'Expired'),
+		],
+		default='not_started',
+		null=True, blank=True
+	)
+	completed_on = models.DateTimeField(null=True, blank=True)
+	expires_on = models.DateTimeField(null=True, blank=True)
+	last_notified = models.DateTimeField(null=True, blank=True)  # For retraining notifications
+	notes = models.TextField(null=True, blank=True)  # Optional: evidence, comments
+	created = models.DateTimeField(auto_now_add=True,null=True, blank=True)
+	updated = models.DateTimeField(null=True, blank=True)
+	service_request = models.ForeignKey('UserServiceRequest', on_delete=models.SET_NULL, null=True, blank=True)
+
+	class Meta:
+		unique_together = ('user', 'requirement')
+
 class ProbationaryQualifications(models.Model):
 	user = models.ForeignKey('User', on_delete=models.SET_NULL, null=True, blank=True)
 	tool = models.ForeignKey('Tool', on_delete=models.SET_NULL, null=True, blank=True)
@@ -407,6 +557,7 @@ class Tool(models.Model):
 	# Core info
 	core_id = models.ForeignKey('Core', related_name="tool_core", on_delete=models.SET_NULL, help_text="The core facility of which this tool is part.", null=True)
 	credit_cost_collector = models.ForeignKey('CreditCostCollector', related_name='tool_credit_account', on_delete=models.SET_NULL, null=True, blank=True)
+	service_types = models.ManyToManyField('ServiceType', blank=True, help_text="Select the service types that are applicable to this tool.")
 
 	class Meta:
 		ordering = ['name']
@@ -478,7 +629,7 @@ class Tool(models.Model):
 	is_configurable.short_description = 'Configurable'
 
 	def get_configuration_information(self, user, start):
-		configurations = self.configuration_set.all().order_by('display_priority')
+		configurations = self.configuration_set.filter(is_active=True).order_by('display_priority')
 		notice_limit = 0
 		able_to_self_configure = True
 		for config in configurations:
@@ -591,6 +742,7 @@ class Configuration(models.Model):
 	qualified_users_are_maintainers = models.BooleanField(default=False, help_text="Any user that is qualified to use the tool that this configuration applies to may also change this configuration. Checking this box implicitly adds qualified users to the maintainers list.")
 	exclude_from_configuration_agenda = models.BooleanField(default=False, help_text="Reservations containing this configuration will be excluded from the laboratory technician's Configuration Agenda page.")
 	absence_string = models.CharField(max_length=100, blank=True, null=True, help_text="The text that appears to indicate absence of a choice.")
+	is_active = models.BooleanField(null=True, blank=True, default=True)
 
 	def get_current_setting(self, slot):
 		if slot < 0:
@@ -691,6 +843,7 @@ class TrainingSession(models.Model):
 	type = models.IntegerField(choices=Type.Choices)
 	date = models.DateTimeField(default=timezone.now)
 	qualified = models.BooleanField(default=False, help_text="Indicates that after this training session the user was qualified to use the tool.")
+	notes = models.TextField(null=True, blank=True)
 
 	class Meta:
 		ordering = ['-date']
@@ -1021,6 +1174,7 @@ class Reservation(CalendarDisplay):
 	project = models.ForeignKey(Project, on_delete=models.SET_NULL, null=True, blank=True, help_text="Indicates the intended project for this reservation. A missed reservation would be billed to this project.")
 	projects = models.ManyToManyField('Project', through='ReservationProject', related_name='reservation_projects')
 	customers = models.ManyToManyField('User', through='ReservationProject', related_name='reservation_customers')
+	training_session = models.ForeignKey('TrainingSession', on_delete=models.SET_NULL, null=True, blank=True, related_name='reservations', help_text="Indicates this reservation is part of a multi-tool, multi-user training session.")
 	start = models.DateTimeField('start')
 	end = models.DateTimeField('end')
 	short_notice = models.BooleanField(default=None, help_text="Indicates that the reservation was made after the configuration deadline for a tool. Laboratory staff may not have enough time to properly configure the tool before the user is scheduled to use it.")
@@ -2123,3 +2277,204 @@ class WorkOrderTransaction(models.Model):
 		return "Work Order " + str(self.work_order.work_order_number) + " item " + str(self.content_type.model) + " with id " + str(self.object_id)
 
 
+class ServiceType(models.Model):
+	name = models.CharField(max_length=200)
+	description = models.TextField(null=True,blank=True)
+	active = models.BooleanField(default=True)
+	core = models.ForeignKey('Core', on_delete=models.SET_NULL, null=True, blank=True)
+	principle_assignee = models.ForeignKey('User', on_delete=models.SET_NULL, null=True, blank=True, related_name='service_type_principle_assignee')
+	secondary_assignee = models.ForeignKey('User', on_delete=models.SET_NULL, null=True, blank=True, related_name='service_type_secondary_assignee')
+	requirements = models.ManyToManyField('Requirement', blank=True, related_name='service_type_requirements')
+	created = models.DateTimeField(null=True, blank=True, default=timezone.now)
+	updated = models.DateTimeField(null=True, blank=True)
+	auto_include = models.BooleanField(default=False)
+	logical_order = models.PositiveIntegerField(null=True,blank=True)
+
+	def __str__(self):
+		return self.name
+
+
+class ServiceTypeQuestion(models.Model):
+	"""Defines questions that can be asked for specific service types"""
+	
+	FIELD_TYPE_CHOICES = [
+		('text', 'Text Input'),
+		('textarea', 'Text Area'),
+		('select', 'Dropdown'),
+		('multiselect', 'Multiple Selection'),
+		('checkbox', 'Checkbox'),
+		('radio', 'Radio Button'),
+		('number', 'Number'),
+		('email', 'Email'),
+		('date', 'Date'),
+		('time', 'Time'),
+	]
+	
+	service_type = models.ForeignKey('ServiceType', on_delete=models.CASCADE, related_name='questions')
+	question_text = models.CharField(max_length=5000, help_text="The question to display to the user")
+	field_name = models.CharField(max_length=1000, help_text="Internal field name (snake_case, no spaces)")
+	field_type = models.CharField(max_length=50, choices=FIELD_TYPE_CHOICES)
+	order = models.PositiveIntegerField(default=0, help_text="Display order (lower numbers first)")
+	is_required = models.BooleanField(default=False)
+	help_text = models.TextField(blank=True, help_text="Additional help text shown below the field")
+	placeholder = models.CharField(max_length=255, blank=True, help_text="Placeholder text for input fields")
+	
+	# For select/radio/multiselect fields - store as JSON array
+	# Example: [{"value": "yes", "label": "Yes"}, {"value": "no", "label": "No"}]
+	choices_json = models.JSONField(blank=True, null=True, help_text='JSON array of choices for select fields')
+	
+	# Conditional display logic
+	parent_question = models.ForeignKey('self', on_delete=models.SET_NULL, null=True, blank=True, related_name='child_questions')
+	trigger_value = models.CharField(max_length=255, blank=True, help_text="Show this question when parent has this value")
+	
+	# Validation rules (stored as JSON)
+	# Example: {"min": 0, "max": 100, "pattern": "^[0-9]+$", "custom_message": "Please enter a valid number"}
+	validation_rules = models.JSONField(blank=True, null=True, help_text='Validation rules as JSON')
+	
+	created = models.DateTimeField(auto_now_add=True)
+	updated = models.DateTimeField(auto_now=True)
+	is_active = models.BooleanField(default=True)
+	
+	class Meta:
+		ordering = ['service_type', 'order']
+		unique_together = ['service_type', 'field_name']
+		indexes = [
+			models.Index(fields=['service_type', 'is_active', 'order']),
+		]
+	
+	def __str__(self):
+		return f"{self.service_type.name} - {self.question_text}"
+	
+	def get_choices(self):
+		"""Return choices as list of dicts"""
+		if self.choices_json:
+			return self.choices_json
+		return []
+	
+	def clean(self):
+		from django.core.exceptions import ValidationError
+		# Ensure field_name is valid (no spaces, snake_case)
+		if ' ' in self.field_name:
+			raise ValidationError({'field_name': 'Field name cannot contain spaces. Use snake_case.'})
+		
+		# Validate choices_json structure if field type requires choices
+		if self.field_type in ['select', 'radio', 'multiselect'] and self.choices_json:
+			if not isinstance(self.choices_json, list):
+				raise ValidationError({'choices_json': 'Choices must be a JSON array'})
+			for choice in self.choices_json:
+				if not isinstance(choice, dict) or 'value' not in choice or 'label' not in choice:
+					raise ValidationError({'choices_json': 'Each choice must have "value" and "label" keys'})
+
+
+class UserServiceRequestAnswer(models.Model):
+	"""Stores answers to service type questions"""
+	
+	user_service_request = models.ForeignKey('UserServiceRequest', on_delete=models.CASCADE, related_name='dynamic_answers')
+	question = models.ForeignKey('ServiceTypeQuestion', on_delete=models.PROTECT)
+	answer_text = models.TextField(help_text="Answer stored as text (can be JSON for complex types)")
+	
+	created = models.DateTimeField(auto_now_add=True)
+	updated = models.DateTimeField(auto_now=True)
+	
+	class Meta:
+		unique_together = ['user_service_request', 'question']
+		indexes = [
+			models.Index(fields=['user_service_request', 'question']),
+		]
+	
+	def __str__(self):
+		return f"Answer to '{self.question.question_text}' for Request #{self.user_service_request.id}"
+	
+	def get_display_value(self):
+		"""Return formatted display value based on field type"""
+		if self.question.field_type == 'checkbox':
+			return 'Yes' if self.answer_text in ['True', 'true', '1', 'on'] else 'No'
+		elif self.question.field_type in ['select', 'radio']:
+			# Try to find label from choices
+			for choice in self.question.get_choices():
+				if choice.get('value') == self.answer_text:
+					return choice.get('label', self.answer_text)
+			return self.answer_text
+		elif self.question.field_type == 'multiselect':
+			try:
+				values = json.loads(self.answer_text) if isinstance(self.answer_text, str) else self.answer_text
+				labels = []
+				for val in values:
+					for choice in self.question.get_choices():
+						if choice.get('value') == val:
+							labels.append(choice.get('label', val))
+							break
+				return ', '.join(labels)
+			except:
+				return self.answer_text
+		else:
+			return self.answer_text
+
+
+class TrainingAvailability(models.Model):
+	class Weekday(models.IntegerChoices):
+		MONDAY = 0, "Monday"
+		TUESDAY = 1, "Tuesday"
+		WEDNESDAY = 2, "Wednesday"
+		THURSDAY = 3, "Thursday"
+		FRIDAY = 4, "Friday"
+		SATURDAY = 5, "Saturday"
+		SUNDAY = 6, "Sunday"
+
+	staff = models.ForeignKey(
+		User,
+		on_delete=models.CASCADE,
+		related_name="training_availabilities",
+		limit_choices_to={"is_staff": True},
+	)
+	tool = models.ForeignKey(Tool, on_delete=models.CASCADE)
+	weekday = models.PositiveSmallIntegerField(choices=Weekday.choices)
+	start_time = models.TimeField()
+	end_time = models.TimeField()
+	start_date = models.DateField(null=True, blank=True)
+	end_date = models.DateField(null=True, blank=True)
+	created = models.DateTimeField(default=timezone.now)
+	updated = models.DateTimeField(null=True, blank=True)
+
+	class Meta:
+		ordering = ["weekday", "start_time"]
+		constraints = [
+			models.CheckConstraint(
+				condition=models.Q(end_time__gt=models.F("start_time")),
+				name="training_availability_end_after_start",
+			),
+		]
+
+	def clean(self):
+		super().clean()
+
+		if self.staff_id and not self.staff.is_staff:
+			raise ValidationError({"staff": "Only staff users can provide training availability."})
+
+		if self.start_time and self.end_time and self.end_time <= self.start_time:
+			raise ValidationError({"end_time": "End time must be later than start time."})
+
+		if self.start_date and self.end_date and self.end_date < self.start_date:
+			raise ValidationError({"end_date": "End date must not precede start date."})
+
+		overlaps = TrainingAvailability.objects.filter(
+			staff=self.staff,
+			tool=self.tool,
+			weekday=self.weekday,
+			start_time__lt=self.end_time,
+			end_time__gt=self.start_time,
+		).exclude(pk=self.pk)
+
+		for schedule in overlaps:
+			if self._date_ranges_overlap(schedule):
+				raise ValidationError("Availability times must not overlap.")
+
+	def _date_ranges_overlap(self, other):
+		if self.start_date and other.end_date and self.start_date > other.end_date:
+			return False
+		if self.end_date and other.start_date and self.end_date < other.start_date:
+			return False
+		return True
+
+	def __str__(self):
+		return f"{self.staff} - {self.tool} - {self.get_weekday_display()} {self.start_time}-{self.end_time}"

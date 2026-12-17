@@ -3,6 +3,22 @@ import re
 from django.http import HttpResponseForbidden
 from django.contrib.auth.middleware import RemoteUserMiddleware
 from django.conf import settings
+from django.shortcuts import redirect
+from django.urls import reverse
+
+class RequirementsRedirectMiddleware:
+	def __init__(self, get_response):
+		self.get_response = get_response
+
+	def __call__(self, request):
+		if (
+			request.user.is_authenticated
+			and request.session.get('force_requirements_redirect')
+			and request.path != reverse('user_requests')
+		):
+			request.session.pop('force_requirements_redirect', None)
+			return redirect(f"{reverse('user_requests')}?first=1")
+		return self.get_response(request)
 
 
 class HTTPHeaderAuthenticationMiddleware(RemoteUserMiddleware):
@@ -34,7 +50,9 @@ class SessionTimeout:
 		# If the request is normal (instead of AJAX) and the user's session has expired
 		# then the @login_required decorator will redirect them to the login page.
 		if not request.user.is_authenticated:
-			return HttpResponseForbidden() if request.is_ajax() else None
+			# Django 4.0+ removed request.is_ajax() - check header manually
+			is_ajax = request.headers.get('X-Requested-With') == 'XMLHttpRequest'
+			return HttpResponseForbidden() if is_ajax else None
 
 		# If the view is regularly polled by the webpage to update information then expiry refresh should be disabled.
 		refresh_disabled = getattr(view_function, 'disable_session_expiry_refresh', False)

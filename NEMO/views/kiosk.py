@@ -10,7 +10,7 @@ from django.utils import timezone
 from django.views.decorators.http import require_GET, require_POST
 from django.http import HttpResponseRedirect
 
-from NEMO.models import Project, Reservation, Tool, UsageEvent, User, ProbationaryQualifications
+from NEMO.models import Project, Reservation, Tool, UsageEvent, ProbationaryQualifications, User
 from NEMO.views.policy import check_policy_to_disable_tool, check_policy_to_enable_tool
 from NEMO.views.status_dashboard import create_tool_summary
 from NEMO.utilities import quiet_int

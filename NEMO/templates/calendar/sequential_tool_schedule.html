@@ -1,0 +1,446 @@
+{% extends 'base.html' %}
+{% load custom_tags_and_filters %}
+{% load widget_tweaks %}
+{% block title %}Tool Reservation Schedule{% endblock %}
+{% block extrahead %}
+<style>
+.schedule-grid-wrapper {
+	height: 392px;
+	display: flex;
+	align-items: flex-start;
+	overflow-x: auto;
+	overflow-y: auto;
+	border: 1px solid #ddd;
+}
+
+.schedule-grid-time-axis {
+	position: sticky;
+	left: 0;
+	z-index: 3;
+	width: 50px;
+	min-width: 50px;
+	flex: 0 0 50px;
+	background: #fff;
+	border-right: 1px solid #ddd;
+}
+
+.schedule-grid-day {
+	display: flex;
+	flex-direction: column;
+	width: 58px;
+	min-width: 58px;
+	flex: 1 0 58px;
+}
+
+.schedule-grid-header {
+	position: sticky;
+	top: 0;
+	z-index: 4;
+	width: 100%;
+	height: 32px;
+	background: #fff;
+	border-bottom: 1px solid #ddd;
+}
+
+.schedule-grid-time-axis .schedule-grid-header {
+	z-index: 6;
+}
+
+.schedule-grid-column {
+	position: relative;
+	width: 100%;
+	min-width: 58px;
+	height: 840px;
+	overflow: hidden;
+	border-left: 1px solid #eee;
+	background-image: repeating-linear-gradient( to bottom, #f5f5f5 0, #f5f5f5 1px, transparent 1px, transparent 60px );
+}
+
+.schedule-grid-hour-label {
+	height: 60px;
+	text-align: right;
+	font-size: 10px;
+	border-bottom: 1px solid #eee;
+	padding: 2px 4px 0 0;
+}
+
+.schedule-grid-event,
+.schedule-grid-preview {
+	position: absolute;
+	left: 2px;
+	right: 2px;
+	box-sizing: border-box;
+}
+
+.schedule-grid-preview {
+	z-index: 5;
+	border-radius: 3px;
+	background-color: rgba(93, 173, 226, 0.5);
+	pointer-events: none;
+}
+
+.grid-tool-busy {
+	background-color: #337ab7;
+}
+.grid-outage {
+	background-color: #d9534f;
+}
+.grid-other-reservation {
+	background-color: #5cb85c;
+	opacity: 0.5;
+}
+.grid-legend {
+	display: inline-block;
+	width: 14px;
+	height: 14px;
+	border-radius: 3px;
+	vertical-align: middle;
+	margin-right: 4px;
+}
+
+.grid-legend-toggle {
+	border: 0;
+	background: transparent;
+	padding: 2px 4px;
+}
+
+.grid-legend-toggle[aria-pressed="false"] .grid-legend {
+	opacity: 0.25;
+}
+
+.grid-legend-toggle[aria-pressed="false"] {
+	text-decoration: line-through;
+	opacity: 0.65;
+}
+
+.grid-event-hidden {
+	display: none !important;
+}
+
+.schedule-results-layout {
+	margin-top: 10px;
+}
+
+.schedule-results-scroll {
+	max-height: 402px;
+	overflow-y: auto;
+	border: 1px solid #ddd;
+}
+
+.schedule-results-scroll .table {
+	margin-bottom: 0;
+}
+
+.available-slot-row {
+	cursor: default;
+}
+</style>
+{% endblock %}
+{% block content %}
+
+{% if messages %}
+	{% for message in messages %}
+		<div class="alert alert-{{ message.tags }}">{{ message }}</div>
+	{% endfor %}
+{% endif %}
+
+<h2>Find a Reservation Time</h2>
+<p>Search for a tool, choose the project to bill, and specify how long you need the tool along with the range of
+days you would like to use it. Available time slots within that range will be shown below.</p>
+
+{% if errors %}
+	<div class="alert alert-danger">
+		<ul>
+		{% for error in errors %}
+			<li>{{ error }}</li>
+		{% endfor %}
+		</ul>
+	</div>
+{% endif %}
+
+<form method="get" id="schedule-search-form">
+	<div class="form-group">
+		<label for="tool_search">Tool</label>
+		<input type="text" id="tool_search" placeholder="Search for a tool" class="form-control" autocomplete="off" value="{% if selected_tool %}{{ selected_tool.category }}/{{ selected_tool.name }}{% endif %}">
+		<input type="hidden" name="tool" id="id_tool" value="{{ selected_tool.id|default_if_none:'' }}">
+	</div>
+
+	<div class="form-group">
+		<label for="id_project">Project</label>
+		{{ form.project|add_class:"form-control" }}
+	</div>
+
+	<div class="row" style="display: flex; flex-wrap: wrap;">
+		<div class="col-sm-2" style="flex: 1;">
+			<div class="form-group">
+				<label for="id_duration">Duration (minutes)</label>
+				{{ form.duration|add_class:"form-control" }}
+			</div>
+		</div>
+
+		<div class="col-sm-5" style="flex: 2;">
+			<div class="form-group">
+				<label for="id_start_date">Earliest date</label>
+				{{ form.start_date|add_class:"form-control" }}
+			</div>
+		</div>
+
+		<div class="col-sm-5" style="flex: 2;">
+			<div class="form-group">
+				<label for="id_end_date">Latest date</label>
+				{{ form.end_date|add_class:"form-control" }}
+			</div>
+		</div>
+
+	</div>
+
+	<button type="submit" class="btn btn-primary" id="search-button" disabled>Find Available Times</button>
+</form>
+
+<br/>
+{% if available_slots or grid_days %}
+	<div class="row schedule-results-layout">
+		{% if available_slots %}
+			<div class="{% if grid_days %}col-sm-4{% else %}col-sm-12{% endif %}">
+				<h3>Available Times for {{ selected_tool.name }}</h3>
+				<div class="schedule-results-scroll" tabindex="0" role="region" aria-label="Available reservation times">
+					<table class="table table-condensed table-striped">
+						<thead>
+							<tr>
+								<th>Start</th>
+								<th>End</th>
+								<th>Action</th>
+							</tr>
+						</thead>
+						<tbody>
+							{% for slot in available_slots %}
+								<tr class="available-slot-row"
+									tabindex="0"
+									data-date="{{ slot.start_full|date:'Y-m-d' }}"
+									data-start="{{ slot.start_full|date:'Y-m-d H:i' }}"
+									data-end="{{ slot.end_full|date:'Y-m-d H:i' }}">
+									<td>{{ slot.start_full|date:"l" }}, {{ slot.start }}</td>
+									<td>{{ slot.end_full|date:"l" }}, {{ slot.end }}</td>
+									<td>
+										<form method="post" action="{% url 'book_sequential_tool_slot' %}">
+											{% csrf_token %}
+											<input type="hidden" name="tool_id" value="{{ slot.tool_id }}">
+											<input type="hidden" name="project_id" value="{{ slot.project_id }}">
+											<input type="hidden" name="start" value="{{ slot.start }}">
+											<input type="hidden" name="end" value="{{ slot.end }}">
+											<button type="submit" class="btn btn-success btn-xs">Reserve</button>
+										</form>
+									</td>
+								</tr>
+							{% endfor %}
+						</tbody>
+					</table>
+				</div>
+
+				{% if has_more %}
+					<br/>
+					<p>
+						<a class="btn btn-default" href="?tool={{ selected_tool.id }}&amp;project={{ form.project.value }}&amp;duration={{ form.duration.value }}&amp;start_date={{ form.start_date.value }}&amp;end_date={{ form.end_date.value }}&amp;offset={{ next_offset }}">
+							More options
+						</a>
+					</p>
+				{% endif %}
+			</div>
+		{% endif %}
+
+		{% if grid_days %}
+			<div class="{% if available_slots %}col-sm-8{% else %}col-sm-12{% endif %}">
+				<h3>Schedule Overview for {{ selected_tool.name }} (6 AM - 8 PM)</h3>
+				<p>
+					<button type="button" class="grid-legend-toggle" data-grid-class="grid-tool-busy" aria-pressed="true" title="Toggle tool reservations">
+						<span class="grid-legend grid-tool-busy" aria-hidden="true"></span>
+						{{ selected_tool.name }} reservations
+					</button>
+					<button type="button" class="grid-legend-toggle" data-grid-class="grid-outage" aria-pressed="true" title="Toggle tool outages">
+						<span class="grid-legend grid-outage" aria-hidden="true"></span>
+						Scheduled outages
+					</button>
+					<button type="button" class="grid-legend-toggle" data-grid-class="grid-other-reservation" aria-pressed="true" title="Toggle my reservations">
+						<span class="grid-legend grid-other-reservation" aria-hidden="true"></span>
+						Your other reservations
+					</button>
+				</p>
+				<div class="schedule-grid-wrapper" tabindex="0" role="region" aria-label="Tool reservation schedule">
+					<div class="schedule-grid-time-axis">
+						<div class="schedule-grid-header"></div>
+						<div class="schedule-grid-hour-label">6 AM</div>
+						<div class="schedule-grid-hour-label">7 AM</div>
+						<div class="schedule-grid-hour-label">8 AM</div>
+						<div class="schedule-grid-hour-label">9 AM</div>
+						<div class="schedule-grid-hour-label">10 AM</div>
+						<div class="schedule-grid-hour-label">11 AM</div>
+						<div class="schedule-grid-hour-label">12 PM</div>
+						<div class="schedule-grid-hour-label">1 PM</div>
+						<div class="schedule-grid-hour-label">2 PM</div>
+						<div class="schedule-grid-hour-label">3 PM</div>
+						<div class="schedule-grid-hour-label">4 PM</div>
+						<div class="schedule-grid-hour-label">5 PM</div>
+						<div class="schedule-grid-hour-label">6 PM</div>
+						<div class="schedule-grid-hour-label">7 PM</div>
+					</div>
+					{% for day in grid_days %}
+						<div class="schedule-grid-day" data-date="{{ day.date|date:'Y-m-d' }}">
+							<div class="schedule-grid-header">{{ day.date|date:"D" }}<br/>{{ day.date|date:"n/j" }}</div>
+							<div class="schedule-grid-column">
+								{% for event in day.events %}
+									<div
+										class="schedule-grid-event {{ event.css_class }}"
+										style="top: {{ event.top_px }}px; height: {{ event.height_px }}px; font-size: 8pt;"
+										title="{{ event.tool }} {{ event.start_label }} - {{ event.end_label }}"
+									>
+										{{ event.tool }} by {{ event.user }}
+									</div>
+								{% endfor %}
+							</div>
+						</div>
+					{% endfor %}
+				</div>
+			</div>
+		{% endif %}
+	</div>
+{% endif %}
+
+<br/><br/><br/>
+
+<script>
+$(function() {
+	$('#tool_search').autocomplete('tools', on_tool_search_selection, {{ cat_tools }});
+
+	function on_tool_search_selection(jquery_event, search_selection, dataset_name)
+	{
+		$('#tool_search').typeahead('val', search_selection.name);
+		$('#id_tool').val(search_selection.id);
+		$('#search-button').prop('disabled', false);
+	}
+
+	// Enable the search button immediately if a tool was already selected (e.g. after a search).
+	if ($('#id_tool').val())
+	{
+		$('#search-button').prop('disabled', false);
+	}
+
+	// If the user edits the tool search box directly, clear the hidden tool id until a new selection is made.
+	$('#tool_search').on('input', function()
+	{
+		$('#id_tool').val('');
+		$('#search-button').prop('disabled', true);
+	});
+});
+</script>
+<script>
+$(function() {
+	function clamp_end_date()
+	{
+		var start = $('#id_start_date').val();
+		if (!start) return;
+		var start_date = new Date(start + 'T00:00:00');
+		var max_date = new Date(start_date.getTime() + 13 * 24 * 60 * 60 * 1000);
+		var max_str = max_date.toISOString().slice(0, 10);
+		$('#id_end_date').attr('min', start);
+		$('#id_end_date').attr('max', max_str);
+		var end_val = $('#id_end_date').val();
+		if (end_val && end_val < start)
+			$('#id_end_date').val(start);
+		if (end_val && end_val > max_str)
+			$('#id_end_date').val(max_str);
+	}
+
+	$('#id_start_date').on('change', clamp_end_date);
+	clamp_end_date();
+});
+</script>
+<script>
+$(function() {
+	function removeSlotPreview()
+	{
+		$('.schedule-grid-preview').remove();
+	}
+
+	function showSlotPreview(row)
+	{
+		removeSlotPreview();
+
+		var date = row.getAttribute('data-date');
+		var startValue = row.getAttribute('data-start');
+		var endValue = row.getAttribute('data-end');
+
+		if (!date || !startValue || !endValue)
+			return;
+
+		var startTime = startValue.split(' ')[1];
+		var endTime = endValue.split(' ')[1];
+
+		if (!startTime || !endTime)
+			return;
+
+		var startParts = startTime.split(':');
+		var endParts = endTime.split(':');
+		var startMinutes = (parseInt(startParts[0], 10) * 60) + parseInt(startParts[1], 10);
+		var endMinutes = (parseInt(endParts[0], 10) * 60) + parseInt(endParts[1], 10);
+
+		var gridStart = 6 * 60;
+		var gridEnd = 20 * 60;
+		var visibleStart = Math.max(startMinutes, gridStart);
+		var visibleEnd = Math.min(endMinutes, gridEnd);
+
+		if (visibleEnd <= visibleStart)
+			return;
+
+		var dayElement = null;
+		$('.schedule-grid-day').each(function()
+		{
+			if (this.getAttribute('data-date') === date)
+				dayElement = this;
+		});
+
+		if (!dayElement)
+			return;
+
+		var column = dayElement.querySelector('.schedule-grid-column');
+		if (!column)
+			return;
+
+		var gridHeight = 840;
+		var gridMinutes = (20 - 6) * 60;
+		var topPixels = ((visibleStart - (6 * 60)) / gridMinutes) * gridHeight;
+		var heightPixels = ((visibleEnd - visibleStart) / gridMinutes) * gridHeight;
+
+		var preview = document.createElement('div');
+		preview.className = 'schedule-grid-preview';
+		preview.style.top = topPixels + 'px';
+		preview.style.height = heightPixels + 'px';
+		column.appendChild(preview);
+	}
+
+	$('.available-slot-row').on('mouseenter focus', function()
+	{
+		showSlotPreview(this);
+	});
+
+	$('.available-slot-row').on('mouseleave blur', function()
+	{
+		removeSlotPreview();
+	});
+});
+</script>
+
+<script>
+$(function()
+{
+	$('.grid-legend-toggle').on('click', function()
+	{
+		var button = $(this);
+		var isShown = button.attr('aria-pressed') === 'true';
+		var gridClass = button.attr('data-grid-class');
+
+		button.attr('aria-pressed', isShown ? 'false' : 'true');
+		$('.schedule-grid-event.' + gridClass).toggleClass('grid-event-hidden', isShown);
+	});
+});
+</script>
+{% endblock %}

@@ -1,0 +1,130 @@
+{% extends "base.html" %}
+{% block content %}
+{% if messages %}
+  {% for message in messages %}
+    <div class="alert alert-{{ message.tags }}">
+      {{ message }}
+    </div>
+  {% endfor %}
+{% endif %}
+<h2>Schedule Tool Training</h2>
+<form method="get" id="tool-select-form">
+	<div class="form-group">
+		<label for="tool_id">Select Tool for Training:</label>
+		<select name="tool_id" id="tool_id" class="form-control" required>
+			<option value="">-- Select Tool --</option>
+			{% for tool in tools %}
+				<option value="{{ tool.id }}" {% if tool.id|stringformat:"s" == selected_tool_id %}selected{% endif %}>{{ tool.name }}</option>
+			{% endfor %}
+		</select>
+		<br/><br/>
+		<label for="duration">How long do you need (minutes)?:</label>
+		<input class="form-control" name="duration" type="number" min="1" step="1" value="30" />
+		<br/><br/>
+		<label for="earliest_date">Earliest date training is wanted (optional - leave blank for soonest available):</label>
+		<input class="form-control" name="earliest_date" type="date" value="{{ request.GET.earliest_date|default_if_none:'' }}">
+	</div>
+	<button type="submit" class="btn btn-primary">Show Available Slots</button>
+</form>
+<br/>
+<div class="row">
+	<div class="col-md-12">
+		<h4 id="requirements-tool-name"></h4>
+		<div id="tool-requirements-feedback" class="form-control" style="display: none; min-height: 250px; max-height: 300px; overflow-y: auto; ">
+			<ul id="requirements-list"></ul>
+		</div>
+	</div>
+</div>
+{% if available_slots %}
+	<h3>Available Training Slots</h3>
+	
+	<table class="table">
+		<thead>
+			<tr>
+				<th colspan="3">
+				{% if tool %}
+					Tool: {{ tool.name }}<br/>
+				{% endif %}
+				{% if owner %}
+					Owner: {{ owner.get_full_name }}<br/>
+				{% endif %}
+				{% if user %}
+					User: {{ tool_user.get_full_name }}<br/>
+				{% endif %}
+				</th>
+			</tr>
+			<tr>
+				<th>Start</th>
+				<th>End</th>
+				<th>Action</th>
+			</tr>
+		</thead>
+		<tbody>
+		{% for slot in available_slots %}
+			<tr>
+				<td>{{ slot.start_full|date:"l" }}, {{ slot.start }}</td>
+				<td>{{ slot.end_full|date:"l" }}, {{ slot.end }}</td>
+				<td>
+					{% if meets_requirements %}
+					<form method="post" action="{% url 'book_training_slot' %}">
+						{% csrf_token %}
+						<input type="hidden" name="tool_id" value="{{ selected_tool_id }}">
+						<input type="hidden" name="start" value="{{ slot.start }}">
+						<input type="hidden" name="end" value="{{ slot.end }}">
+						<button type="submit" class="btn btn-success">Reserve</button>
+					</form>
+					{% else %}
+					Requirements not met:<br/>
+					<ul>
+					{% for req in missing %}
+						<li>{{ req.name }}</li>
+					{% endfor %}
+					</ul>
+					{% endif %}
+				</td>
+			</tr>
+		{% endfor %}
+		</tbody>
+	</table>
+{% endif %}
+
+{% if errors %}
+	<div class="alert alert-danger">
+		<ul>
+		{% for error in errors %}
+			<li>{{ error }}</li>
+		{% endfor %}
+		</ul>
+	</div>
+{% endif %}
+
+<script type="text/javascript">
+$(document).ready(function() {
+	const toolRequirements = {{ tool_requirements|safe }};
+
+	$("#tool_id").on("change", function () {
+		const toolId = $(this).val();
+		const toolName = $("#tool_id option:selected").text();
+		const reqDiv = $("#tool-requirements-feedback");
+		const reqList = $("#requirements-list");
+		const reqTitle = $("#requirements-tool-name");
+		reqList.empty();
+		const reqs = toolRequirements[toolId] || [];
+		if (reqs.length === 0) {
+			reqDiv.hide();
+			reqTitle.text("");
+			return;
+		}
+		reqTitle.text("Requirements for " + toolName);
+		reqs.forEach(r => {
+			const bg_color = r.status === 'completed' ? '#ccffcc' : '#ffcccc';
+			const status = r.status ? `<strong>Status:</strong> <span style="font-weight: bold; font-size: 10pt; border-radius: 12px; background-color:${bg_color};">${r.status}</span>` : '';
+			const expires = r.expires_on ? ` (expires: ${r.expires_on})` : '';
+			reqList.append(`<li><strong>${r.name}</strong>: ${r.description}<br>${status}${expires}</li>`);
+		});
+		reqDiv.show();
+	});
+});
+</script>
+
+{% endblock %}

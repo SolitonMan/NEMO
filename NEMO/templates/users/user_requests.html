@@ -1,0 +1,1210 @@
+{% extends 'base.html' %}
+{% load custom_tags_and_filters %}
+{% block title %}Your Requests{% endblock %}
+{% block extrahead %}
+	{% load static %}
+<style>
+	tr.requirements-row {
+		display: none;
+	}
+
+	tr.requirement-description-row {
+		display: none;
+	}
+
+	.highlight {
+		border: 1px solid #c0c0c0;
+	}
+
+	.btn-requirements {
+		background-color: rgb(51, 122, 183) !important;
+		background-image: linear-gradient(rgb(51, 122, 183) 0%, rgb(38, 90, 136) 100%); 
+		background-repeat: repeat-x;
+		border: 0.66667px solid rgb(36, 85, 128);
+		color: #fff !important;
+		font-weight: bold;
+		border: none;
+		box-shadow: none;
+	}
+
+	.btn-requirements:hover, .btn-requirements.active, .btn-requirements:focus {
+		background-color: #283593 !important;
+		color: #fff !important;
+		border: none;
+		box-shadow: none;
+	}
+
+	.btn-requirements input[type="radio"] {
+		display: none;
+	}
+
+	#requirements-table-container th.sortable {
+		color: #337ab7;
+		text-decoration: underline;
+		cursor: pointer;
+		transition: color 0.2s;
+	}
+
+	#requirements-table-container th.sortable:hover {
+		color: #23527c;
+	}
+
+	#requirements-table-container th.sorted-asc::after {
+		content: " \25B2";
+		font-size: 12px;
+	}
+
+	#requirements-table-container th.sorted-desc::after {
+		content: " \25BC";
+		font-size: 12px;
+	}
+
+	.requirement-description-content {
+		padding: 15px;
+		background-color: #f9f9f9;
+		border: 1px solid #e0e0e0;
+		border-radius: 4px;
+	}
+
+	.requirement-main-row {
+		cursor: pointer;
+	}
+
+	.requirement-main-row:hover {
+		background-color: #f5f5f5;
+	}
+</style>
+{% endblock %}
+{% block content %}
+
+<h2>Requests and Requirements</h2>
+
+<div style="margin-bottom: 16px;">
+	<button
+		type="button"
+		aria-expanded="true"
+		aria-controls="instructions-content"
+		style="background: none; border: none; padding: 0; cursor: pointer; display: flex; align-items: center; font: inherit;"
+		id="instructions-toggle">
+		<span class="glyphicon glyphicon-chevron-down" aria-hidden="true" style="margin-right: 8px;"></span>
+		<h4 style="display: inline; margin: 0;">Instructions</h4>
+	</button>
+	<div id="instructions-content" style="display: block; margin-top: 8px;">
+		Use this page to make and track requests for training, or for services like characterization and analysis. Click the Submit a request button to launch the request wizard and step through making a request:
+		<ol>
+			<li>Select the core</li>
+			<li>Select the request type</li>
+			<li>Select the project to charge</li>
+			<li>Describe the purpose of the request (and indicate if it's a training request for MCL)</li>
+			<li>Submit the request</li>
+		</ol>
+		Requests may have requirements that need to be fulfilled before the service can be undertaken or the training can commence.
+		Requirements assigned to you can be managed by clicking the blue Requirements Management button.
+		Some requirements are automatically updated based on your activities, while other require manual confirmation of completion.
+		In those cases you'll be asked to digitally sign the completion confirmation using your LEO email address.
+	</div>
+</div>
+
+<br/>
+
+{% if request.user.active_project_count == 0 %}
+<div id="no-active-projects" style="display: block; margin-top: 8px;">
+	This text is displaying because you do not have any active projects.  You will need to have an active project in order to submit a request.  
+	You can register a project through the <a href="https://pmd.mri.psu.edu/LEORegistration" target="_blank">LEO Registration</a> page.
+</div><br><br>
+{% endif %}
+<div class="container-fluid">
+	{% if force_requirements_redirect %}
+		<div class="alert alert-info" role="alert">
+			Do you want to become an on site user? <button class="btn btn-success">Yes</button> <button class="btn btn-danger">No</button>
+		</div>
+	{% else %}
+		<div>
+			<div style="margin-bottom: 16px; width: 100%; display: flex; align-items: center; justify-content: space-between;">
+				<div>
+					<button class="btn btn-success" id="btn_add_service" type="button" data-toggle="modal" data-target="#requestWizardModal" {% if request.user.active_project_count == 0 %}disabled{% endif %}>Submit a request</button>
+					<span style="width: 150px;">&nbsp;</span>
+					<label style="font-weight: bold; margin-right: 8px;">Show:</label>
+					<div class="btn-group btn-group-toggle" data-toggle="buttons">
+						<label class="btn btn-default active" id="toggle-training">
+							<input type="radio" name="toggle" autocomplete="off" checked> Training Requests
+						</label>
+						<label class="btn btn-default" id="toggle-service">
+							<input type="radio" name="toggle" autocomplete="off"> Service Requests
+						</label>
+					</div>
+					<button class="btn btn-danger" onclick="location.href='{% url 'closed_user_service_requests' %}'">Closed Requests</button>
+				</div>
+			</div>
+		</div>
+	{% endif %}
+</div>
+<!-- Request Wizard Modal -->
+<div class="modal fade" id="requestWizardModal" tabindex="-1" role="dialog" aria-labelledby="requestWizardLabel" aria-hidden="true">
+	<div class="modal-dialog" role="document">
+		<div class="modal-content">
+			<form id="requestWizardForm" method="post">
+				{% csrf_token %}
+				<input type="hidden" name="auto_include" value="True" />
+				<div class="modal-header">
+					<h4 class="modal-title" id="requestWizardLabel">Submit a Request</h4>
+					<button type="button" class="close" data-dismiss="modal" aria-label="Close">
+						<span aria-hidden="true">&times;</span>
+					</button>
+				</div>
+				<div class="modal-body">
+					<!-- Step 1: Core Selection -->
+					<div class="wizard-step" id="wizardStepCore">
+						<label for="wizard_choose_core">Choose a core:</label>
+						<select class="form-control" id="wizard_choose_core" name="choose_core">
+							<option value="">-- Choose a core --</option>
+							{% for c in cores %}
+							<option value="{{ c.id }}">{{ c.name }}</option>
+							{% endfor %}
+						</select>
+					</div>
+					<!-- Step 2: Service Selection -->
+					<div class="wizard-step" id="wizardStepService" style="display:none;">
+						<label for="wizard_service_select">Choose a service:</label>
+						<select class="form-control" id="wizard_service_select" name="service_select">
+							<option value="">-- Choose a service --</option>
+							<!-- Options will be populated dynamically -->
+						</select>
+					</div>
+					<!-- Add new wizard step for dynamic questions -->
+					<div class="wizard-step" id="wizardStepDynamic" style="display:none;">
+						<h5>Additional Information</h5>
+						<p class="text-muted">Please provide the following details about your request:</p>
+						<div id="dynamicQuestionsContainer">
+							<!-- Questions will be dynamically inserted here -->
+						</div>
+					</div>
+					<!-- Step 3: Project Selection -->
+					<div class="wizard-step" id="wizardStepProject" style="display:none;">
+						<label for="wizard_project_select">Choose a project:</label>
+						<select class="form-control" id="wizard_project_select" name="project_select">
+							<option value="">-- Choose a project --</option>
+							{% if user_projects is not None %}
+								{% for p in user_projects %}
+									<option value="{{ p.id }}">[PI: {{ p.owner.first_name }} {{ p.owner.last_name }} ({{ p.owner.username }})]  -  {{ p }}</option>
+								{% endfor %}
+							{% else %}
+								<option value="">No project available</option>
+							{% endif %}
+						</select>
+					</div>
+					<!-- Step 4: Training & Description -->
+					<div class="wizard-step" id="wizardStepTraining" style="display:none;">
+						<!-- Training select (shown for non-Nanofab) -->
+						<div id="wizard_training_select_group">
+							<span>Please note that some project details will appear in a few minutes.  Training related requirements may be assigned if a training request is approved.</span>
+							<label for="wizard_training_requested">Is this a request for training?</label>
+							<select class="form-control" id="wizard_training_requested" name="training_requested">
+								<option value="True">Yes</option>
+								<option value="False" selected>No</option>
+							</select>
+						</div>
+						<!-- Hidden input for Nanofab -->
+						<input type="hidden" id="wizard_training_hidden" name="training_requested" value="True" style="display:none;" />
+						<label for="wizard_description" style="margin-top:10px;">Request Details <span style="font-size: 8pt;">(2000 characters max)</span></label>
+						<textarea class="form-control" id="wizard_description" name="description" maxlength="2000" rows="4" placeholder="Briefly describe your request. Example: project details, tools or processes of interest, and any training needs."></textarea>
+					</div>
+				</div>
+				<div class="modal-footer">
+					<button type="button" class="btn btn-secondary" id="wizardPrevBtn" style="display:none;">Previous</button>
+					<button type="button" class="btn btn-primary" id="wizardNextBtn">Next</button>
+					<button type="submit" class="btn btn-success" id="wizardSubmitBtn" style="display:none;">Submit</button>
+				</div>
+			</form>
+		</div>
+	</div>
+</div>
+<br/><br/>
+
+<div class="row">
+	<div class="col-12">
+		<div class="alert alert-warning" role="alert">
+		<table>
+		<tr style="color: black!important;">
+			<td width="10%">
+				<span class="glyphicon glyphicon-exclamation-sign" style="font-size: 48pt;"></span>
+			</td>
+			<td style="font-size: 48pt; margin-left: 20px; margin-right: 20px;" width="5%">|</td>
+			<td width="65%">
+				<div>
+					<b>Need to mark requirements complete?</b><br/>
+					<p>Use Requirements Management to review and mark your assigned requirements complete.</p>
+				</div>
+			</td>
+			<td width="20%">
+				<label class="btn btn-requirements" id="toggle-requirements">
+					<input type="radio" name="toggle" autocomplete="off"> Requirements Management
+				</label>
+			</td>
+		</tr>
+		</table>
+		</div>
+	</div>
+</div>
+
+{% if user_service_requests %}
+	<div id="requests-table-container">
+	<h3 id="requests-table-title">My Training Requests</h3>
+	<table class="table table-striped">
+		<thead>
+			<tr>
+				<th></th>
+				<th>Request Type</th>
+				<th>Core</th>
+				<th>Project</th>
+				<th>Status</th>
+				<th>Requested</th>
+				<th>Requirement Completion Progress</th>
+			</tr>
+		</thead>
+		<tbody>
+		{% for req in user_service_requests %}
+			<tr class="request-row" data-request-id="{{ req.id }}" data-training-request="{{ req.training_request }}" style="cursor:pointer;">
+				<td><span class="glyphicon glyphicon-chevron-right"></span></td>
+				<td><span style="font-weight: bold;">{{ req.service_type.name }}</span></td>
+				<td>{{ req.service_type.core.name }}</td>
+				<td>{{ req.project.name }}</td>
+				<td><span style="background-color: {% if r.status == 'Not Started' %}#ffcccc{% endif %}{% if r.status == 'Completed' %}#ccffcc{% endif %}{% if r.status == 'In Progress' %}#ffffcc{% endif %};">{{ req.status }}</span></td>
+				<td>{{ req.created|date:"Y-m-d H:i" }}</td>
+				<td>
+					{% with reqs=request_requirements|get_item:req.id %}
+						{% with total=reqs|length completed=reqs|completed_count %}
+							{% if total > 0 %}
+							<div style="display: flex; align-items: center; min-width: 120px;">
+								<div class="progress" style="flex: 1 1 auto; margin-bottom: 0; height: 18px; margin-right: 8px;">
+									<div class="progress-bar" role="progressbar"
+										style="width: {% if total > 0 %}{{ completed|floatformat:2|divided_by:total|floatformat:2 }}%{% else %}0{% endif %};{% if total == completed %}background-color: #4EA74E!important;background-image:none;{% endif %}"
+										aria-valuenow="{{ completed }}" aria-valuemin="0" aria-valuemax="{{ total }}">
+									</div>
+								</div>
+								<span style="white-space: nowrap; font-size: 12px;">
+									{{ completed }}/{{ total }}
+								</span>
+							</div>
+							{% else %}
+							No requirements
+							{% endif %}
+						{% endwith %}
+					{% endwith %}
+				</td>
+			</tr>
+			<tr class="requirements-row" data-request-id="{{ req.id }}" style="display:none;">
+				<td colspan="7">
+					<!-- Introductory details -->
+					<div>
+						{% if req.core.id == mcl_core %}
+						<strong>Case Number:</strong> {{ req.case_number|default:"-" }}<br>
+						{% endif %}
+						<strong>Contact:</strong>
+						{% if req.owner %}
+							<a href="mailto:{{ req.owner }}">{{ req.owner_first_name }} {{ req.owner_last_name }}</a>
+						{% else %}
+							-
+						{% endif %}
+						<br>
+						<strong>Description:</strong> {{ req.description|default:"-" }}<br>
+						{% if req.core.id == mcl_core %}
+						<strong>Training Requested:</strong> {% if req.training_request %}Yes{% else %}No{% endif %}<br>
+						<strong>Training Approved:</strong> {% if req.training_approved %}Yes{% else %}No{% endif %}<br>
+						{% endif %}
+						<strong>Last Updated:</strong> {{ req.updated|date:"Y-m-d H:i" }}<br><br>
+
+						{% with answers=req.get_answers_dict %}
+							{% if answers %}
+							<br>
+							<strong>Additional Information:</strong><br>
+							<div style="margin-left: 20px;">
+								{% for field_name, data in answers.items %}
+									<strong>{{ data.question_text }}:</strong> {{ data.display_value }}<br>
+								{% endfor %}
+							</div>
+							{% endif %}
+						{% endwith %}
+
+						{% if req.core.id == nano_core or req.core.id == twodcc_core %}
+							{% if req.status != 'cancelled' and req.status != 'completed' %}
+						<button class="btn btn-danger btn-sm" onclick="showCancelModal({{ req.id }})">Cancel Request</button>
+							{% endif %}
+						{% endif %}
+					</div>
+					<hr>
+					<strong>Requirements for this request:</strong>
+					<table class="table highlight">
+						<thead>
+							<tr>
+								<th>Requirement</th>
+								<th>Status</th>
+								<th>Complete this requirement</th>
+								<th>Est.</th>
+								<th>Prerequisites</th>
+							</tr>
+						</thead>
+						<tbody>
+					{% for r in request_requirements|get_item:req.id %}
+						{% if req.training_request %}
+						<tr style="margin: 3px 3px 3px 3px;">
+							<td style="width:20%;">{{ r.name }}</td>
+							<td style="width:10%;">
+							{% if r.has_progress %}
+								<span style="font-weight:bold; font-size: 10pt; border-radius: 12px; background-color: {% if r.status == 'Not Started' %}#ffcccc{% endif %}{% if r.status == 'Completed' %}#ccffcc{% endif %}{% if r.status == 'In Progress' %}#ffffcc{% endif %};">{{ r.status|default:"Not Started" }}</span>
+							{% else %}
+								Not assigned
+							{% endif %}
+							</td>
+							<td style="width:25%;"><a href="{{ r.resource_link }}" target="_blank">{{ r.resource_link_name }}</a></td>
+							<td style="width:5%;">{{ r.expected_completion_time }}</td>
+							<td>{{ r.prerequisites }}</td>
+						</tr>
+						{% else %}
+							{% if r.auto_include %}
+								<tr style="margin: 3px 3px 3px 3px;">
+									<td style="width:20%;">{{ r.name }}</td>
+									<td style="width:10%;">
+									{% if r.has_progress %}
+										<span style="font-weight:bold; font-size: 10pt; border-radius: 12px; background-color: {% if r.status == 'Not Started' %}#ffcccc{% endif %}{% if r.status == 'Completed' %}#ccffcc{% endif %}{% if r.status == 'In Progress' %}#ffffcc{% endif %};">{{ r.status|default:"Not Started" }}</span>
+									{% else %}
+										Not assigned
+									{% endif %}
+									</td>
+									<td style="width:25%;"><a href="{{ r.resource_link }}" target="_blank">{{ r.resource_link_name }}</a></td>
+									<td style="width:5%;">{{ r.expected_completion_time }}</td>
+									<td>{{ r.prerequisites }}</td>
+								</tr>
+							{% endif %}
+						{% endif %}
+					{% empty %}
+						<tr><td>No requirements for this request.</td></tr>
+					{% endfor %}
+						</tbody>
+					</table>
+				</td>
+			</tr>
+		{% endfor %}
+		</tbody>
+	</table>
+	</div>
+{% else %}
+	<p>No service requests found.</p>
+{% endif %}
+
+
+<div id="requirements-table-container" style="display:none;">
+	<h3>My Requirements</h3>
+	<table class="table table-striped">
+		<thead>
+			<tr>
+				<th style="width: 30px;"></th>
+				<th class="sortable">Requirement</th>
+				<th class="sortable">Status</th>
+				<th class="sortable">Added</th>
+				<th class="sortable">Completed On</th>
+				<th class="sortable">Complete this requirement</th>
+				<th class="sortable">Prerequisites</th>
+				<th class="sortable">Est. Completion (minutes)</th>
+				<th></th>
+			</tr>
+		</thead>
+		<tbody>
+		{% for req in requirements_table %}
+			<tr class="requirement-main-row" data-requirement-id="{{ req.id }}">
+				<td>
+					<span class="glyphicon glyphicon-chevron-right" aria-hidden="true"></span>
+				</td>
+				<td><span style="font-weight: bold;">{{ req.name }}</span></td>
+				<td><span style="font-weight: bold; font-size: 10pt; border-radius: 12px; background-color:{% if req.status_value == 'Not Started' %}#ffcccc{% endif %}{% if req.status_value == 'Completed' %}#ccffcc{% endif %}{% if req.status_value == 'In Progress' %}#ffffcc{% endif %};">{{ req.status_value|default:"Not Started" }}</span></td>
+				<td>{{ req.created|date:"m/d/Y"|default:"" }}</td>
+				<td>{{ req.completed_on|date:"m/d/Y"|default:"" }}</td>
+				<td>
+					{% if req.resource_link and req.resource_link != 'NULL' %}
+						<a href="{{ req.resource_link }}" target="_blank">{{ req.resource_link_name }}</a>
+					{% else %}
+						N/A
+					{% endif %}
+				</td>
+				<td>{{ req.prerequisites }}</td>
+				<td>{% if req.expected_completion_time %}{{ req.expected_completion_time }}{% endif %}</td>
+				<td>
+					{% if not req.automated_update %}
+						{% if req.status_value == 'Completed' %}
+							<form method="post" action="{% url 'unmark_user_requirement' %}" onsubmit="return confirm('Please confirm that you wish to mark the requirement {{ req.name }} as incomplete.  Once you make this change you will have to sign again to mark it completed.');">
+								{% csrf_token %}
+								<input type="hidden" name="requirement_id" value="{{ req.id }}">
+								<button type="submit" class="btn btn-warning btn-sm">Unmark Completed</button>
+							</form>
+						{% elif req.status_value != 'Completed' %}
+							<form method="post" action="{% url 'complete_user_requirement' %}" onsubmit="return prompt('Please enter your email ({{ request.user.email }}) to indicate you have completed the requirement - {{ req.name }}') == '{{ request.user.email }}';">
+								{% csrf_token %}
+								<input type="hidden" name="requirement_id" value="{{ req.id }}">
+								<button type="submit" class="btn btn-primary btn-sm">Mark Completed</button>
+							</form>
+						{% endif %}
+					{% endif %}
+					{% if req.automated_update and req.status_value != 'Completed' %}
+						<span class="text-muted">Automated Update</span>
+					{% endif %}
+				</td>
+			</tr>
+			<tr class="requirement-description-row" data-requirement-id="{{ req.id }}" style="display:none;">
+				<td colspan="9">
+					<div class="requirement-description-content">
+						{% if req.description %}
+							{{ req.description|safe }}
+						{% else %}
+							<em>No description available for this requirement.</em>
+						{% endif %}
+					</div>
+				</td>
+			</tr>
+		{% endfor %}
+		</tbody>
+	</table>
+</div>
+
+<div class="modal fade" id="cancelRequestModal" tabindex="-1" role="dialog" aria-labelledby="cancelRequestModalLabel" aria-hidden="true">
+  <div class="modal-dialog" role="document">
+    <div class="modal-content">
+      <div class="modal-header">
+        <h5 class="modal-title" id="cancelRequestModalLabel">Cancel Request</h5>
+        <button type="button" class="close" data-dismiss="modal" aria-label="Close">
+          <span aria-hidden="true">&times;</span>
+        </button>
+      </div>
+      <div class="modal-body">
+        <textarea id="cancelReason" class="form-control" placeholder="Add a reason (optional)"></textarea>
+      </div>
+      <div class="modal-footer">
+        <button type="button" class="btn btn-secondary" data-dismiss="modal">Cancel</button>
+        <button type="button" class="btn btn-danger" id="confirmCancelBtn">Confirm</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<script>
+let currentRequestId = null;
+
+function showCancelModal(requestId) {
+  currentRequestId = requestId;
+  document.getElementById('cancelReason').value = '';
+  $('#cancelRequestModal').modal('show');
+}
+
+document.getElementById('confirmCancelBtn').onclick = function() {
+  var reason = document.getElementById('cancelReason').value;
+  fetch('/user_service_request/' + currentRequestId + '/cancel/', {
+    method: 'POST',
+    headers: {
+      'X-CSRFToken': '{{ csrf_token }}',
+      'Content-Type': 'application/x-www-form-urlencoded'
+    },
+    body: 'reason=' + encodeURIComponent(reason)
+  })
+  .then(function(response) { return response.json(); })
+  .then(function(data) {
+    $('#cancelRequestModal').modal('hide');
+    if (data.success) {
+      location.reload();
+    } else {
+      alert(data.error || 'Failed to cancel request');
+    }
+  });
+};
+</script>
+
+<script>
+(function () {
+	var $ = window.jQuery;
+	if (!$) return;
+
+	// Wizard state
+	var wizardStep = 0;
+	var dynamicQuestions = [];
+	var coreServices = {
+		"{{ mcl_core }}": [{ id: "{{ mcl_services.0.id }}", name: "{{ mcl_services.0.name }}" }{% for opt in mcl_services|slice:"1:" %}, { id: "{{ opt.id }}", name: "{{ opt.name }}" }{% endfor %}],
+		"{{ nano_core }}": [{ id: "{{ nano_services.0.id }}", name: "{{ nano_services.0.name }}" }{% for opt in nano_services|slice:"1:" %}, { id: "{{ opt.id }}", name: "{{ opt.name }}" }{% endfor %}],
+		"{{ twodcc_core }}": [{ id: "{{ twodcc_services.0.id }}", name: "{{ twodcc_services.0.name }}" }{% for opt in twodcc_services|slice:"1:" %}, { id: "{{ opt.id }}", name: "{{ opt.name }}" }{% endfor %}]
+	};
+
+	function showStep(step) {
+		var hasDynamicQuestions = dynamicQuestions.length > 0;
+		var finalStep = hasDynamicQuestions ? 4 : 3;
+
+		$('.wizard-step').hide();
+
+		if (step === 0) {
+			$('#wizardStepCore').show();
+		} else if (step === 1) {
+			$('#wizardStepService').show();
+		} else if (step === 2 && hasDynamicQuestions) {
+			$('#wizardStepDynamic').show();
+		} else if ((step === 2 && !hasDynamicQuestions) || (step === 3 && hasDynamicQuestions)) {
+			$('#wizardStepProject').show();
+		} else if ((step === 3 && !hasDynamicQuestions) || (step === 4 && hasDynamicQuestions)) {
+			$('#wizardStepTraining').show();
+		}
+
+		$('#wizardPrevBtn').toggle(step > 0);
+		$('#wizardNextBtn').toggle(step < finalStep);
+		$('#wizardSubmitBtn').toggle(step === finalStep);
+	}
+
+	function fetchDynamicQuestions(serviceTypeId) {
+		$.ajax({
+			url: '/api/service-type-questions/' + serviceTypeId + '/',
+			method: 'GET',
+			success: function(response) {
+				if (response.success && response.questions && response.questions.length > 0) {
+					dynamicQuestions = response.questions;
+					renderDynamicQuestions(response.questions);					
+					wizardStep++;
+					showStep(wizardStep);
+				} else {
+					dynamicQuestions = [];
+					$('#dynamicQuestionsContainer').empty();				
+					wizardStep++;
+					showStep(wizardStep);
+				}
+			},
+			error: function() {
+				dynamicQuestions = [];
+				$('#dynamicQuestionsContainer').empty();				
+				wizardStep++;
+				showStep(wizardStep);
+			}
+		});
+	}
+
+	function renderDynamicQuestions(questions) {
+		var $container = $('#dynamicQuestionsContainer');
+		$container.empty();
+		
+		questions.forEach(function(q) {
+			var fieldHtml = generateFieldHtml(q);
+			$container.append(fieldHtml);
+			
+			// Setup conditional logic
+			if (q.parent_question_id && q.parent_field_name) {
+				setupConditionalDisplay(q);
+			}
+			
+			// Setup validation
+			if (q.validation_rules && Object.keys(q.validation_rules).length > 0) {
+				setupValidation(q);
+			}
+		});
+	}
+
+	function generateFieldHtml(q) {
+		var groupClass = 'form-group';
+		if (q.parent_question_id) {
+			groupClass += ' conditional-question';
+		}
+		
+		var html = '<div class="' + groupClass + '" id="question_group_' + q.id + '" data-question-id="' + q.id + '"';
+		if (q.parent_question_id) {
+			html += ' data-parent-field="' + q.parent_field_name + '" data-trigger-value="' + q.trigger_value + '" style="display:none;"';
+		}
+		html += '>';
+		
+		html += '<label for="question_' + q.id + '">';
+		html += q.question_text;
+		if (q.is_required) {
+			html += ' <span class="text-danger" aria-label="required">*</span>';
+		}
+		html += '</label>';
+		
+		var fieldId = 'question_' + q.id;
+		var fieldName = 'question_' + q.id;
+		var requiredAttr = q.is_required ? ' required aria-required="true"' : '';
+		var placeholderAttr = q.placeholder ? ' placeholder="' + escapeHtml(q.placeholder) + '"' : '';
+		
+		switch(q.field_type) {
+			case 'text':
+			case 'email':
+			case 'number':
+				html += '<input type="' + q.field_type + '" class="form-control" id="' + fieldId + '" name="' + fieldName + '"' + requiredAttr + placeholderAttr;
+				if (q.validation_rules) {
+					if (q.validation_rules.min !== undefined) html += ' min="' + q.validation_rules.min + '"';
+					if (q.validation_rules.max !== undefined) html += ' max="' + q.validation_rules.max + '"';
+					if (q.validation_rules.pattern) html += ' pattern="' + q.validation_rules.pattern + '"';
+				}
+				html += '>';
+				break;
+				
+			case 'textarea':
+				html += '<textarea class="form-control" id="' + fieldId + '" name="' + fieldName + '" rows="4"' + requiredAttr + placeholderAttr + '></textarea>';
+				break;
+				
+			case 'select':
+				html += '<select class="form-control" id="' + fieldId + '" name="' + fieldName + '"' + requiredAttr + '>';
+				html += '<option value="">-- Please select --</option>';
+				if (q.choices && q.choices.length > 0) {
+					q.choices.forEach(function(choice) {
+						html += '<option value="' + escapeHtml(choice.value) + '">' + escapeHtml(choice.label) + '</option>';
+					});
+				}
+				html += '</select>';
+				break;
+				
+			case 'radio':
+				if (q.choices && q.choices.length > 0) {
+					q.choices.forEach(function(choice, idx) {
+						var radioId = fieldId + '_' + idx;
+						html += '<div class="radio">';
+						html += '<label>';
+						html += '<input type="radio" id="' + radioId + '" name="' + fieldName + '" value="' + escapeHtml(choice.value) + '"' + requiredAttr + '>';
+						html += ' ' + escapeHtml(choice.label);
+						html += '</label>';
+						html += '</div>';
+					});
+				}
+				break;
+				
+			case 'checkbox':
+				html += '<div class="checkbox">';
+				html += '<label>';
+				html += '<input type="checkbox" id="' + fieldId + '" name="' + fieldName + '" value="true">';
+				html += ' ' + (q.help_text || 'Check if applicable');
+				html += '</label>';
+				html += '</div>';
+				break;
+				
+			case 'multiselect':
+				html += '<select class="form-control" id="' + fieldId + '" name="' + fieldName + '" multiple' + requiredAttr + ' size="5">';
+				if (q.choices && q.choices.length > 0) {
+					q.choices.forEach(function(choice) {
+						html += '<option value="' + escapeHtml(choice.value) + '">' + escapeHtml(choice.label) + '</option>';
+					});
+				}
+				html += '</select>';
+				html += '<small class="form-text text-muted">Hold Ctrl (Cmd on Mac) to select multiple</small>';
+				break;
+				
+			case 'date':
+				html += '<input type="date" class="form-control" id="' + fieldId + '" name="' + fieldName + '"' + requiredAttr + '>';
+				break;
+				
+			case 'time':
+				html += '<input type="time" class="form-control" id="' + fieldId + '" name="' + fieldName + '"' + requiredAttr + '>';
+				break;
+		}
+		
+		if (q.help_text && q.field_type !== 'checkbox') {
+			html += '<small class="form-text text-muted">' + escapeHtml(q.help_text) + '</small>';
+		}
+		
+		html += '</div>';
+		return html;
+	}
+
+	function setupConditionalDisplay(question) {
+		// Find parent field
+		var parentField = $('[name="question_' + question.parent_question_id + '"]');
+		var childGroup = $('#question_group_' + question.id);
+		
+		function checkCondition() {
+			var parentValue = parentField.val();
+			if (parentField.attr('type') === 'checkbox') {
+				parentValue = parentField.is(':checked') ? 'true' : 'false';
+			} else if (parentField.attr('type') === 'radio') {
+				parentValue = $('[name="' + parentField.attr('name') + '"]:checked').val();
+			}
+			
+			if (parentValue === question.trigger_value) {
+				childGroup.slideDown(200);
+			} else {
+				childGroup.slideUp(200);
+				// Clear value when hidden
+				var childField = childGroup.find('input, select, textarea');
+				if (childField.attr('type') === 'checkbox') {
+					childField.prop('checked', false);
+				} else {
+					childField.val('');
+				}
+			}
+		}
+		
+		parentField.on('change', checkCondition);
+		checkCondition(); // Check initial state
+	}
+
+	function setupValidation(question) {
+		var field = $('#question_' + question.id);
+		
+		field.on('blur', function() {
+			var value = $(this).val();
+			var isValid = true;
+			var errorMessage = '';
+			
+			if (question.validation_rules) {
+				if (question.validation_rules.min !== undefined && parseFloat(value) < question.validation_rules.min) {
+					isValid = false;
+					errorMessage = 'Minimum value is ' + question.validation_rules.min;
+				}
+				if (question.validation_rules.max !== undefined && parseFloat(value) > question.validation_rules.max) {
+					isValid = false;
+					errorMessage = 'Maximum value is ' + question.validation_rules.max;
+				}
+				if (question.validation_rules.pattern && !new RegExp(question.validation_rules.pattern).test(value)) {
+					isValid = false;
+					errorMessage = question.validation_rules.custom_message || 'Invalid format';
+				}
+			}
+			
+			var feedbackDiv = field.siblings('.validation-feedback');
+			if (!feedbackDiv.length) {
+				feedbackDiv = $('<div class="validation-feedback text-danger" style="font-size: 12px; margin-top: 5px;"></div>');
+				field.after(feedbackDiv);
+			}
+			
+			if (!isValid && value) {
+				feedbackDiv.text(errorMessage).show();
+				field.addClass('is-invalid');
+			} else {
+				feedbackDiv.hide();
+				field.removeClass('is-invalid');
+			}
+		});
+	}
+
+	function escapeHtml(text) {
+		if (!text) return '';
+		var map = {
+			'&': '&amp;',
+			'<': '&lt;',
+			'>': '&gt;',
+			'"': '&quot;',
+			"'": '&#039;'
+		};
+		return text.replace(/[&<>"']/g, function(m) { return map[m]; });
+	}
+
+	function updateTrainingField() {
+		var core = $('#wizard_choose_core').val();
+		if (core === "{{ twodcc_core }}") {
+			$('#wizard_training_select_group').hide();
+			$('#wizard_training_select_group select').prop('disabled', true);
+			$('#wizard_training_hidden').show().prop('disabled', false);
+		} else {
+			$('#wizard_training_select_group').show();
+			$('#wizard_training_select_group select').prop('disabled', false);
+			$('#wizard_training_hidden').hide().prop('disabled', true);
+		}
+	}
+
+	$('#requestWizardModal').on('show.bs.modal', function () {
+		wizardStep = 0;
+		dynamicQuestions = [];
+		showStep(wizardStep);
+		$('#requestWizardForm')[0].reset();
+		$('#wizard_service_select').empty().append('<option value="">-- Choose a service --</option>');
+		$('#dynamicQuestionsContainer').empty();
+	});
+
+	$('#wizardNextBtn').on('click', function () {
+		// Step 0: Core selection
+		if (wizardStep === 0) {
+			var core = $('#wizard_choose_core').val();
+			if (!core) { 
+				alert('Please select a core.'); 
+				return; 
+			}
+			// Populate services
+			var services = coreServices[core] || [];
+			var $serviceSelect = $('#wizard_service_select');
+			$serviceSelect.empty().append('<option value="">-- Choose a service --</option>');
+			services.forEach(function (s) {
+				$serviceSelect.append('<option value="' + s.id + '">' + s.name + '</option>');
+			});
+			updateTrainingField();
+		}
+		
+		// Step 1: Service selection
+		if (wizardStep === 1) {
+			var serviceId = $('#wizard_service_select').val();
+			if (!serviceId) { 
+				alert('Please select a service.'); 
+				return; 
+			}
+			// Fetch dynamic questions
+			fetchDynamicQuestions(serviceId);
+			return;
+		}
+		
+		// Step 2: Dynamic questions (if any)
+		if (wizardStep === 2 && dynamicQuestions.length > 0) {
+			// Validate required dynamic questions
+			var allValid = true;
+			$('#dynamicQuestionsContainer .form-group:visible').each(function() {
+				var field = $(this).find('input, select, textarea');
+				if (field.prop('required') && !field.val()) {
+					allValid = false;
+					field.addClass('is-invalid');
+					if (!$(this).find('.validation-feedback').length) {
+						field.after('<div class="validation-feedback text-danger">This field is required</div>');
+					}
+				} else {
+					field.removeClass('is-invalid');
+					$(this).find('.validation-feedback').remove();
+				}
+			});
+			
+			if (!allValid) {
+				alert('Please fill in all required fields.');
+				return;
+			}
+		}
+		
+		// Step 2 or 3: Project selection
+		var projectStepNumber = dynamicQuestions.length > 0 ? 3 : 2;
+		if (wizardStep === projectStepNumber) {
+			if (!$('#wizard_project_select').val()) { 
+				alert('Please select a project.'); 
+				return; 
+			}
+		}
+		
+		wizardStep++;
+		showStep(wizardStep);
+	});
+
+	$('#wizardPrevBtn').on('click', function () {
+		wizardStep--;
+		showStep(wizardStep);
+	});
+
+	$('#requestWizardForm').on('submit', function (e) {
+		e.preventDefault();
+		
+		if ($('#wizard_description').val().trim() === '') {
+			alert('Please provide details about your request');
+			$('#wizard_description').focus();
+			return false;
+		}
+
+		var data = $(this).serialize();
+		ajax_post(
+			$(this).attr('action') || window.location.href,
+			data,
+			function (response) {
+				$('#requestWizardModal').modal('hide');
+				alert('Your request has been submitted successfully!');
+				location.reload();
+			},
+			function (xhr) {
+				var errorMsg = 'There was an error submitting your request. Please try again.';
+				try {
+					var response = JSON.parse(xhr.responseText);
+					if (response.error) {
+						errorMsg = response.error;
+					}
+				} catch(e) {}
+				alert(errorMsg);
+			}
+		);
+	});
+})();
+</script>
+
+
+<script>
+(function () {
+	var $ = window.jQuery;
+	if (!$) return;
+
+	var autoCollapseTriggered = false;
+
+	// Auto-collapse functionality on page load
+	setTimeout(function () {
+		var $content = $('#instructions-content');
+		var $icon = $('#instructions-toggle').find('.glyphicon');
+		
+		// Collapse with 2-second animation
+		$content.slideUp(2000);
+		$('#instructions-toggle').attr('aria-expanded', 'false');
+		$icon.removeClass('glyphicon-chevron-down').addClass('glyphicon-chevron-right');
+		autoCollapseTriggered = true;
+	}, 10000); // Wait 10 seconds before collapsing
+
+	// Manual toggle functionality
+	$('#instructions-toggle').on('click', function () {
+		var $content = $('#instructions-content');
+		var $icon = $(this).find('.glyphicon');
+		var isExpanded = $(this).attr('aria-expanded') === 'true';
+
+		$content.slideToggle(200);
+		$(this).attr('aria-expanded', !isExpanded);
+		$icon.toggleClass('glyphicon-chevron-right glyphicon-chevron-down');
+	});
+})();
+</script>
+
+<script>
+(function () {
+	var $ = window.jQuery;
+	if (!$) return;
+
+	// Toggle requirement description rows
+	$(document).on('click', '.requirement-main-row', function (e) {
+		// Don't toggle if clicking on a link, button, or form element
+		if ($(e.target).is('a, button, input, select, textarea') || $(e.target).closest('form, a').length > 0) {
+			return;
+		}
+
+		var reqId = $(this).data('requirement-id');
+		var $descriptionRow = $('.requirement-description-row[data-requirement-id="' + reqId + '"]');
+		var $icon = $(this).find('.glyphicon');
+		
+		// Toggle the description row
+		$descriptionRow.slideToggle(200);
+		
+		// Toggle the chevron icon
+		$icon.toggleClass('glyphicon-chevron-right glyphicon-chevron-down');
+	});
+})();
+</script>
+<script>
+(function () {
+	var $ = window.jQuery;
+	if (!$) return;
+
+	// Filter and expand/collapse logic for requests table
+	function filterRequests(showTraining) {
+		$('.request-row').each(function () {
+			var isTraining = $(this).data('training-request') === true || $(this).data('training-request') === 'True' || $(this).data('training-request') === 'true';
+			var reqId = $(this).data('request-id');
+			var $requirementsRow = $('.requirements-row[data-request-id="' + reqId + '"]');
+			var $icon = $(this).find('.glyphicon');
+			if (showTraining ? isTraining : !isTraining) {
+				$(this).show();
+				$requirementsRow.hide();
+				$icon.removeClass('glyphicon-chevron-down').addClass('glyphicon-chevron-right');
+			} else {
+				$(this).hide();
+				$requirementsRow.hide();
+			}
+		});
+	}
+
+	function showRequestsTable() {
+		$('#requests-table-container').show();
+		$('#requirements-table-container').hide();
+	}
+
+	function showRequirementsTable() {
+		$('#requests-table-container').hide();
+		$('#requirements-table-container').show();
+	}
+
+	function setView(view) {
+		if (view === 'training') {
+			$('#toggle-training').addClass('active');
+			$('#toggle-service').removeClass('active');
+			$('#toggle-requirements').removeClass('active');
+			$('#requests-table-title').text('My Training Requests');
+			showRequestsTable();
+			filterRequests(true);
+		} else if (view === 'service') {
+			$('#toggle-service').addClass('active');
+			$('#toggle-training').removeClass('active');
+			$('#toggle-requirements').removeClass('active');
+			$('#requests-table-title').text('My Service Requests');
+			showRequestsTable();
+			filterRequests(false);
+		} else if (view === 'requirements') {
+			$('#toggle-requirements').addClass('active');
+			$('#toggle-training').removeClass('active');
+			$('#toggle-service').removeClass('active');
+			showRequirementsTable();
+		}
+	}
+
+	// Helper function to get URL parameter
+	function getUrlParameter(name) {
+		name = name.replace(/[\[]/, '\\[').replace(/[\]]/, '\\]');
+		var regex = new RegExp('[\\?&]' + name + '=([^&#]*)');
+		var results = regex.exec(location.search);
+		return results === null ? null : decodeURIComponent(results[1].replace(/\+/g, ' '));
+	}
+
+	$('#toggle-training').on('click', function () {
+		localStorage.setItem('user_requests_view', 'training');
+		setView('training');
+	});
+
+	$('#toggle-service').on('click', function () {
+		localStorage.setItem('user_requests_view', 'service');
+		setView('service');
+	});
+
+	$('#toggle-requirements').on('click', function () {
+		localStorage.setItem('user_requests_view', 'requirements');
+		setView('requirements');
+	});
+
+	// On page load, determine the view to show based on:
+	// 1. URL parameter (highest priority)
+	// 2. force_requirements_redirect from backend
+	// 3. localStorage (fallback)
+	var urlView = getUrlParameter('view');
+	var forceRequirements = {{ force_requirements_redirect|yesno:"true,false" }};
+	var savedView = localStorage.getItem('user_requests_view');
+	
+	var initialView = 'training'; // default
+	if (urlView && ['training', 'service', 'requirements'].indexOf(urlView) !== -1) {
+		// URL parameter takes highest priority
+		initialView = urlView;
+		// Update localStorage so the view persists
+		localStorage.setItem('user_requests_view', urlView);
+	} else if (forceRequirements) {
+		initialView = 'requirements';
+		localStorage.setItem('user_requests_view', 'requirements');
+	} else if (savedView) {
+		initialView = savedView;
+	}
+	
+	setView(initialView);
+
+	// Row-by-row expand/collapse
+	$(document).on('click', '.request-row', function () {
+		var reqId = $(this).data('request-id');
+		var $detailsRow = $('.requirements-row[data-request-id="' + reqId + '"]');
+		var $icon = $(this).find('.glyphicon');
+		if ($(this).is(':visible')) {
+			$detailsRow.toggle();
+			$icon.toggleClass('glyphicon-chevron-right glyphicon-chevron-down');
+		}
+	});
+})();
+</script>
+
+<script>
+(function() {
+    var table = document.querySelector('#requirements-table-container table');
+    if (!table) return;
+
+    function getCellValue(row, idx) {
+        var cell = row.children[idx];
+        if (!cell) return '';
+        return (cell.innerText || cell.textContent || '').trim();
+    }
+
+    function parseDateValue(value) {
+        if (!value) return Number.POSITIVE_INFINITY;
+        var parts = value.split('/');
+        if (parts.length === 3) {
+            var month = parseInt(parts[0], 10) - 1;
+            var day = parseInt(parts[1], 10);
+            var year = parseInt(parts[2], 10);
+            var parsed = new Date(year, month, day).getTime();
+            return isNaN(parsed) ? Number.POSITIVE_INFINITY : parsed;
+        }
+        var fallback = new Date(value).getTime();
+        return isNaN(fallback) ? Number.POSITIVE_INFINITY : fallback;
+    }
+
+    function parseNumberValue(value) {
+        if (!value) return Number.POSITIVE_INFINITY;
+        var parsed = parseFloat(String(value).replace(/[^0-9.\-]/g, ''));
+        return isNaN(parsed) ? Number.POSITIVE_INFINITY : parsed;
+    }
+
+    function comparer(idx, type, asc) {
+        return function(a, b) {
+            var v1 = getCellValue(a.mainRow, idx);
+            var v2 = getCellValue(b.mainRow, idx);
+
+            if (type === 'status') {
+                var order = { 'Not Started': 0, 'In Progress': 1, 'Completed': 2 };
+                var s1 = Object.prototype.hasOwnProperty.call(order, v1) ? order[v1] : 99;
+                var s2 = Object.prototype.hasOwnProperty.call(order, v2) ? order[v2] : 99;
+                return asc ? (s1 - s2) : (s2 - s1);
+            }
+
+            if (type === 'date') {
+                var d1 = parseDateValue(v1);
+                var d2 = parseDateValue(v2);
+                return asc ? (d1 - d2) : (d2 - d1);
+            }
+
+            if (type === 'number') {
+                var n1 = parseNumberValue(v1);
+                var n2 = parseNumberValue(v2);
+                return asc ? (n1 - n2) : (n2 - n1);
+            }
+
+            return asc ? v1.localeCompare(v2) : v2.localeCompare(v1);
+        };
+    }
+
+    function collapseDescriptionRow(pair) {
+        if (pair.descriptionRow) {
+            pair.descriptionRow.style.display = 'none';
+        }
+
+        var chevron = pair.mainRow.querySelector('.glyphicon');
+        if (chevron) {
+            chevron.classList.remove('glyphicon-chevron-down');
+            chevron.classList.add('glyphicon-chevron-right');
+        }
+    }
+
+    var ths = Array.from(table.querySelectorAll('th.sortable')).filter(function(th) {
+        var text = (th.textContent || '').trim();
+        return text !== 'Complete this requirement';
+    });
+
+    ths.forEach(function(th) {
+        th.addEventListener('click', function() {
+            var headerText = (th.textContent || '').trim();
+            var idx = th.cellIndex;
+            var type = 'string';
+
+            if (headerText.indexOf('Status') !== -1) {
+                type = 'status';
+            } else if (headerText.indexOf('Added') !== -1 || headerText.indexOf('Completed On') !== -1) {
+                type = 'date';
+            } else if (headerText.indexOf('Est. Completion') !== -1) {
+                type = 'number';
+            }
+
+            var asc = !this.asc;
+            ths.forEach(function(other) {
+                other.classList.remove('sorted-asc', 'sorted-desc');
+                other.asc = undefined;
+            });
+
+            this.asc = asc;
+            this.classList.add(asc ? 'sorted-asc' : 'sorted-desc');
+
+            var tbody = table.tBodies[0];
+            var pairs = Array.from(tbody.querySelectorAll('tr.requirement-main-row')).map(function(mainRow) {
+                var requirementId = mainRow.getAttribute('data-requirement-id');
+                var descriptionRow = tbody.querySelector('tr.requirement-description-row[data-requirement-id="' + requirementId + '"]');
+                return {
+                    mainRow: mainRow,
+                    descriptionRow: descriptionRow
+                };
+            });
+
+            pairs.forEach(collapseDescriptionRow);
+            pairs.sort(comparer(idx, type, asc));
+
+            pairs.forEach(function(pair) {
+                tbody.appendChild(pair.mainRow);
+                if (pair.descriptionRow) {
+                    tbody.appendChild(pair.descriptionRow);
+                    pair.descriptionRow.style.display = 'none';
+                }
+            });
+        });
+    });
+})();
+</script>
+
+{% endblock %}

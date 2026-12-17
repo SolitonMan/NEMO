@@ -2,8 +2,7 @@
 import json
 #import pytz
 
-#from datetime import datetime #, timezone
-from datetime import datetime, date
+from datetime import datetime, timedelta #, timezone
 from logging import getLogger
 #from pytz import timezone
 from re import search
@@ -13,6 +12,7 @@ from django.contrib.admin.views.decorators import staff_member_required
 from django.contrib.auth.decorators import login_required
 from django.contrib.auth.models import Group
 from django.contrib.contenttypes.models import ContentType
+from django.core.mail import EmailMultiAlternatives
 from django.db.models import F, Q
 from django.http import HttpResponse, HttpResponseRedirect
 from django.shortcuts import render, get_object_or_404
@@ -22,13 +22,20 @@ from django.utils.dateformat import DateFormat
 from django.utils.dateparse import parse_time, parse_date, parse_datetime
 from django.views.decorators.http import require_GET, require_POST
 
-from NEMO.models import Area, AreaAccessRecord, AreaAccessRecordProject, AreaAccessRecordProjectSample, Consumable, ConsumableWithdraw, ContestTransaction, ContestTransactionData, ContestTransactionNewData, Core, CreditCostCollector, LockBilling, Project, UsageEvent, UsageEventProject, UsageEventProjectSample, StaffCharge, StaffChargeProject, StaffChargeProjectSample, Tool, ProbationaryQualifications, User
+from NEMO.models import Area, AreaAccessRecord, AreaAccessRecordProject, AreaAccessRecordProjectSample, Consumable, ConsumableWithdraw, ContestTransaction, ContestTransactionData, ContestTransactionNewData, Core, CreditCostCollector, LockBilling, Project, UsageEvent, UsageEventProject, UsageEventProjectSample, StaffCharge, StaffChargeProject, StaffChargeProjectSample, Tool, User, ProbationaryQualifications
 from NEMO.utilities import month_list, get_month_timeframe
 
 
 def get_dummy_projects():
 	projects = Project.objects.filter(Q(simba_cost_center__iregex=r'^[a-zA-Z]') | Q(internal_order__iregex=r'^[a-zA-Z]') | Q(wbs_element__iregex=r'^[a-zA-Z]'))
 	return projects
+
+
+def is_last_day_to_validate(end, validated):
+	# the last day to validate a transaction is 4 days after its end/transaction date; after 5 days it is auto validated
+	if validated or end is None:
+		return False
+	return timezone.now().date() == (end.date() + timedelta(days=4))
 
 #@staff_member_required(login_url=None)
 @login_required
@@ -115,7 +122,7 @@ def remote_work(request):
 				'ad_hoc_created': u.ad_hoc_created,
 				'cost_per_sample_run': u.cost_per_sample_run,
 				'show_contested': False,
-				'days_passed': days_passed(u.end),
+				'last_day_to_validate': is_last_day_to_validate(u.end, u.validated),
 			}
 
 			if u.validated:
@@ -172,7 +179,8 @@ def remote_work(request):
 				'type': transaction_type,
 				'id': s.id,
 				'operator': str(s.staff_member),
-				'tool': 'Staff Charge' + show_override(s),
+				#'tool': 'Staff Charge' + show_override(s),
+				'tool': 'Staff Charge',
 				'start': s.start,
 				'end': s.end,
 				'validated': s.validated,
@@ -190,7 +198,7 @@ def remote_work(request):
 				'cost_per_sample_run': s.cost_per_sample_run,
 				'related_usage_event': s.related_usage_event,
 				'show_contested': False,
-				'days_passed': days_passed(s.end),
+				'last_day_to_validate': is_last_day_to_validate(s.end, s.validated),
 			}
 
 			if s.validated:
@@ -263,7 +271,7 @@ def remote_work(request):
 				'cost_per_sample_run': a.cost_per_sample_run,
 				'related_usage_event': a.related_usage_event,
 				'show_contested': False,
-				'days_passed': days_passed(a.end),
+				'last_day_to_validate': is_last_day_to_validate(a.end, a.validated),
 			}
 
 			if a.validated:
@@ -345,7 +353,7 @@ def remote_work(request):
 				'ad_hoc_created': False,
 				'related_usage_event': c.usage_event,
 				'show_contested': False,
-				'days_passed': days_passed(c.date),
+				'last_day_to_validate': is_last_day_to_validate(c.date, c.validated),
 			}
 
 			if c.validated:
@@ -539,7 +547,6 @@ def contest_usage_event(request, usage_event_id):
 	else:
 		tools = Tool.objects.filter(id__in=ProbationaryQualifications.objects.filter(user=request.user, disabled=False).values_list('tool_id', flat=True))
 	dictionary['tools'] = tools
-
 	return render(request, 'remote_work_contest.html', dictionary)
 
 
@@ -623,8 +630,8 @@ def save_contest(request):
 				if id not in deletion:
 					deletion[id] = True
 
-	logger.error(str(submission))
-	logger.error(str(deletion))
+	#logger.error(str(submission))
+	#logger.error(str(deletion))
 	
 	if contest_type == "Staff Charge":
 		staff_charge_id = request.POST.get("staff_charge_id")
@@ -1513,6 +1520,41 @@ def save_contest_resolution(request):
 		contest_transaction.content_object.validated = False
 		contest_transaction.content_object.save()
 
+		# determine the correct user to notify based on the content_object type
+		content_object = contest_transaction.content_object
+
+		if isinstance(content_object, AreaAccessRecord):
+			email_user = content_object.user
+		elif isinstance(content_object, ConsumableWithdraw):
+			email_user = content_object.customer
+		elif isinstance(content_object, StaffCharge):
+			email_user = content_object.staff_member
+		elif isinstance(content_object, UsageEvent):
+			email_user = content_object.operator
+		else:
+			email_user = None
+
+		if email_user:
+			# send an email to the user to let them know their contest was declined
+			body = f"""
+			<p>Dear {email_user.get_full_name() if email_user else "User"},</p>
+				
+			<p>This is to notify you that your contested LEO transaction submitted on {DateFormat(timezone.localtime(contest_transaction.contested_date)).format('m/d/Y g:i A')} has been declined.  The reason for this was given as:</p>
+
+			<p>{contest_transaction.contest_rejection_reason}</p>
+				
+			<p>Please review the transaction in the LEO Transaction Validation screen and if appropriate submit it again with any needed changes as soon as possible.  Any corrections must be completed by the 24th of the monthly billing cycle.  If you have any questions please contact the LEO admin team at LEOHelp@psu.edu.
+			<br><br>Thank you,
+			<br>LEO Admin</p>
+			"""
+			email = EmailMultiAlternatives(
+				subject='LEO Contest Declined',
+				body=body,
+				from_email='LEOHelp@psu.edu',
+				to=[email_user.email] if email_user else []
+			)
+			email.attach_alternative(body, 'text/html')
+			email.send()
 
 	return HttpResponseRedirect('/review_contested_items/')
 
@@ -1523,17 +1565,3 @@ def contest_transaction_entry(request):
 	entry_number = int(request.GET['entry_number'])
 	cost_per_sample_run = int(request.GET['cost_per_sample_run'])
 	return render(request, 'contest_transaction_entry.html', {'entry_number': entry_number, 'cost_per_sample_run': cost_per_sample_run })
-
-
-def days_passed(dt):
-	"""Return integer days between given date/datetime or None and today (local timezone)."""
-	if dt is None:
-		return None
-	try:
-		dt_date = dt.date()
-	except Exception:
-		dt_date = dt if isinstance(dt, date) else None
-	if dt_date is None:
-		return None
-	today = timezone.localtime(timezone.now()).date()
-	return (today - dt_date).days

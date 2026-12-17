@@ -9,7 +9,7 @@ from django.forms.utils import ErrorDict
 from django.utils import timezone
 from django.utils.dateparse import parse_time, parse_date, parse_datetime
 
-from NEMO.models import Account, Alert, Comment, Consumable, ConsumableWithdraw, Project, SafetyIssue, Sample, ScheduledOutage, Task, TaskCategory, Tool, User, ConsumableOrder, ConsumableOrderItem
+from NEMO.models import Account, Alert, Comment, Consumable, ConsumableWithdraw, ProbationaryQualifications, Project, SafetyIssue, Sample, ScheduledOutage, Task, TaskCategory, Tool, TrainingSession, User, ConsumableOrder, ConsumableOrderItem, Core, ServiceType, UserServiceRequest
 from NEMO.utilities import bootstrap_primary_color, format_datetime
 
 logger = getLogger(__name__)
@@ -17,7 +17,7 @@ logger = getLogger(__name__)
 class UserForm(ModelForm):
 	class Meta:
 		model = User
-		fields = ['username', 'first_name', 'last_name', 'email', 'badge_number', 'access_expiration', 'type', 'domain', 'is_active', 'training_required', 'physical_access_levels', 'projects', 'user_comment']
+		fields = ['username', 'first_name', 'last_name', 'email', 'preferred_email', 'badge_number', 'access_expiration', 'type', 'domain', 'is_active', 'training_required', 'physical_access_levels', 'projects', 'user_shareable_calendar_link','user_comment']
 
 
 class ToolForm(ModelForm):
@@ -335,3 +335,218 @@ def nice_errors(form, non_field_msg='General form errors'):
 				key = form.fields[field].label
 			result[key] = errors
 	return result
+
+
+class MultiCalendarForm(forms.Form):
+	users_with_calendars = forms.ModelMultipleChoiceField(
+		queryset=User.objects.filter(
+			user_shareable_calendar_link__isnull=False
+		).exclude(user_shareable_calendar_link__exact='').order_by('last_name', 'first_name'),
+		widget=forms.SelectMultiple(attrs={'size': 8, 'class': 'form-control'}),
+		label="Users with Shareable Calendars",
+		required=False,
+	)
+
+	ics_urls = forms.CharField(
+		widget=forms.Textarea(attrs={'placeholder': 'Enter one ICS URL per line in the format label:url', 'rows': 4,'class': 'form-control'}),
+		label="External Calendar URLs",
+		required=False
+	)
+
+	tools_selected = forms.ModelMultipleChoiceField(
+		queryset=Tool.objects.filter(visible=True).order_by('category', 'name'),
+		widget=forms.MultipleHiddenInput,
+		required=False,
+		label="LEO Tools"
+	)
+
+	slot_duration = forms.IntegerField(
+		label="Desired Slot Duration (minutes)",
+		min_value=1,
+		initial=60,
+		required=True,
+		widget=forms.NumberInput(attrs={'class': 'form-control'})
+	)
+
+	window_start = forms.DateTimeField(
+		label="Search Window Start",
+		required=False,
+		widget=forms.DateTimeInput(attrs={'type': 'datetime-local', 'class': 'form-control'})
+	)
+
+	window_end = forms.DateTimeField(
+		label="Search Window End",
+		required=False,
+		widget=forms.DateTimeInput(attrs={'type': 'datetime-local', 'class': 'form-control'})
+	)
+
+
+class ToolDurationForm(forms.Form):
+	entry_type = forms.ChoiceField(
+		choices=[('tool', 'Tool'), ('gap', 'Gap')],
+		initial='tool',
+		label="Type"
+	)
+	tool = forms.ModelChoiceField(
+		queryset=Tool.objects.filter(visible=True).order_by('name'),
+		label="Tool",
+		required=False
+	)
+	duration = forms.IntegerField(min_value=1, label="Duration (minutes)")
+
+	def clean(self):
+		cleaned_data = super().clean()
+		entry_type = cleaned_data.get('entry_type')
+		tool = cleaned_data.get('tool')
+
+		if entry_type == 'tool' and not tool:
+			raise forms.ValidationError('Tool is required when entry type is "Tool".')
+
+		return cleaned_data
+
+ToolDurationFormSet = forms.formset_factory(ToolDurationForm, extra=1, min_num=1, validate_min=True)
+
+class SingleToolScheduleForm(forms.Form):
+	tool = forms.ModelChoiceField(
+		queryset=Tool.objects.filter(visible=True).order_by('name'),
+		label="Tool",
+		widget=forms.HiddenInput(),
+	)
+	project = forms.ModelChoiceField(
+		queryset=Project.objects.none(),
+		label="Project",
+		required=True,
+	)
+	duration = forms.IntegerField(min_value=1, initial=60, label="Duration (minutes)")
+	start_date = forms.DateField(
+		label="Earliest date",
+		widget=forms.DateInput(attrs={'type': 'date'}),
+	)
+	end_date = forms.DateField(
+		label="Latest date",
+		widget=forms.DateInput(attrs={'type': 'date'}),
+	)
+
+	def __init__(self, *args, **kwargs):
+		user = kwargs.pop('user', None)
+		super().__init__(*args, **kwargs)
+		today_iso = timezone.localdate().isoformat()
+		self.fields['start_date'].widget.attrs['min'] = today_iso
+		self.fields['end_date'].widget.attrs['min'] = today_iso
+		if user is not None:
+			self.fields['project'].queryset = user.active_projects()
+			if not user.is_staff:
+				self.fields['tool'].queryset = Tool.objects.filter(
+					visible=True,
+					id__in=ProbationaryQualifications.objects.filter(user=user, disabled=False).values_list('tool_id', flat=True),
+				).order_by('name')
+
+	def clean_start_date(self):
+		start_date = self.cleaned_data['start_date']
+		if start_date < timezone.localdate():
+			raise forms.ValidationError('The earliest date cannot be in the past.')
+		return start_date
+
+	def clean_end_date(self):
+		end_date = self.cleaned_data['end_date']
+		if end_date < timezone.localdate():
+			raise forms.ValidationError('The latest date cannot be in the past.')
+		return end_date
+
+	def clean(self):
+		cleaned_data = super().clean()
+		start_date = cleaned_data.get('start_date')
+		end_date = cleaned_data.get('end_date')
+		if start_date and end_date:
+			if end_date < start_date:
+				raise forms.ValidationError('The latest date must be on or after the earliest date.')
+			if (end_date - start_date).days > 13:
+				raise forms.ValidationError('The date range may not span more than 14 days.')
+		return cleaned_data
+
+
+class ServiceTypeForm(forms.ModelForm):
+	class Meta:
+		model = ServiceType
+		fields = [
+			'name',
+			'description',
+			'active',
+			'core',
+			'principle_assignee',
+			'secondary_assignee',
+			'auto_include',
+			'logical_order',
+		]
+		widgets = {
+			'description': forms.Textarea(attrs={'rows': 3}),
+		}
+
+	def __init__(self, *args, **kwargs):
+		super().__init__(*args, **kwargs)
+		active_staff = User.objects.filter(is_active=True, is_staff=True).order_by('first_name', 'last_name')
+		self.fields['principle_assignee'].queryset = active_staff
+		self.fields['secondary_assignee'].queryset = active_staff
+
+
+class UserServiceRequestEditForm(forms.ModelForm):
+	project = forms.ModelChoiceField(queryset=Project.objects.none(), required=False)
+	tool = forms.ModelChoiceField(queryset=Tool.objects.none(), required=False, widget=forms.Select(attrs={'class': 'searchable-select'}))
+	assignee = forms.ModelChoiceField(queryset=User.objects.none(), required=False)
+	training_request = forms.BooleanField(required=False)
+
+	class Meta:
+		model = UserServiceRequest
+		fields = ['user', 'description', 'project', 'assignee', 'training_request', 'tool']
+
+	def __init__(self, *args, **kwargs):
+		user_projects = kwargs.pop('user_projects', Project.objects.none())
+		tools = kwargs.pop('tools', Tool.objects.none())
+		staff_members = kwargs.pop('staff_members', User.objects.none())
+		super().__init__(*args, **kwargs)
+		self.fields['user'].disabled = True
+		self.fields['project'].queryset = user_projects
+		self.fields['tool'].queryset = tools
+		self.fields['assignee'].queryset = staff_members
+
+
+class MultiUserTrainingSetupForm(forms.Form):
+	trainer = forms.ModelChoiceField(
+		queryset=User.objects.filter(is_active=True, is_staff=True).order_by('last_name', 'first_name'),
+		label="Trainer",
+		widget=forms.Select(attrs={'class': 'form-control'})
+	)
+
+	session_type = forms.ChoiceField(
+		choices=[(0, 'Individual'), (1, 'Group')],
+		label="Session Type",
+		initial=1,
+		widget=forms.Select(attrs={'class': 'form-control'})
+	)
+
+	window_start = forms.DateTimeField(
+		label="Search Window Start",
+		required=False,
+		widget=forms.DateTimeInput(attrs={'type': 'datetime-local', 'class': 'form-control'})
+	)
+
+	window_end = forms.DateTimeField(
+		label="Search Window End",
+		required=False,
+		widget=forms.DateTimeInput(attrs={'type': 'datetime-local', 'class': 'form-control'})
+	)
+
+class TraineeProjectForm(forms.Form):
+	trainee = forms.ModelChoiceField(
+		queryset=User.objects.filter(is_active=True).order_by('last_name', 'first_name'),
+		label="Trainee",
+		widget=forms.Select(attrs={'class': 'form-control'})
+	)
+	project = forms.ModelChoiceField(
+		queryset=Project.objects.filter(active=True).order_by('project_number'),
+		label="Project",
+		widget=forms.Select(attrs={'class': 'form-control'})
+	)
+
+
+TraineeProjectFormSet = forms.formset_factory(TraineeProjectForm, extra=1, min_num=1, validate_min=True)

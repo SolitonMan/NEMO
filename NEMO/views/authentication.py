@@ -5,19 +5,20 @@ from logging import exception, getLogger
 from django.conf import settings
 from django.contrib.auth import authenticate, login, REDIRECT_FIELD_NAME, logout
 from django.contrib.auth.backends import RemoteUserBackend, ModelBackend
-from django.http import HttpResponse, HttpResponseRedirect, HttpResponseForbidden
+from django.http import HttpResponse, HttpResponseRedirect, HttpResponseForbidden, JsonResponse
 from django.shortcuts import render
 from django.urls import reverse, resolve
+from django.utils import timezone
 from django.utils.decorators import method_decorator
 from django.views.decorators.debug import sensitive_post_parameters
 from django.views.decorators.http import require_http_methods, require_GET
 from ldap3 import Tls, Server, Connection, AUTO_BIND_TLS_BEFORE_BIND, SIMPLE
 from ldap3.core.exceptions import LDAPBindError, LDAPExceptionError
 
-from NEMO.models import User
+from NEMO.models import User, Requirement, UserRequirementProgress
 from NEMO.views.customization import get_media_file_contents
 
-from microsoft_auth.models import MicrosoftAccount
+#from microsoft_auth.models import MicrosoftAccount
 
 
 class RemoteUserAuthenticationBackend(RemoteUserBackend):
@@ -115,107 +116,44 @@ class LDAPAuthenticationBackend(ModelBackend):
 @require_http_methods(['GET', 'POST'])
 @sensitive_post_parameters('password')
 def login_user(request, context=None):
-	request.session['has_core'] = "false"
+	if request.user.is_authenticated:
+		next_page = request.GET.get(REDIRECT_FIELD_NAME, reverse('landing'))
+		try:
+			resolve(next_page)
+		except:
+			next_page = reverse('landing')
+		if request.session.pop('force_requirements_redirect', False):
+			return HttpResponseRedirect(reverse('user_requests'), query={"view":"requirements"})
+		return HttpResponseRedirect(next_page)
 
 	dictionary = {
 		'login_banner': get_media_file_contents('login_banner.html'),
 		'user_name_or_password_incorrect': False,
 	}
 
-	if request.user is None:
-		bReturnContext = False
-		if 'NEMO.views.authentication.RemoteUserAuthenticationBackend' in settings.AUTHENTICATION_BACKENDS or 'NEMO.views.authentication.NginxKerberosAuthorizationHeaderAuthenticationBackend' in settings.AUTHENTICATION_BACKENDS:
-			if request.user.is_authenticated:
-				return HttpResponseRedirect(reverse('landing'))
-			else:
-				return render(request, 'authorization_failed.html')
+	if request.method == 'GET':
+		return render(request, 'login.html', dictionary)
 
-		if request.method == 'GET':
-			return render(request, 'login.html', dictionary)
-		username = request.POST.get('username', '')
-		password = request.POST.get('password', '')
-		user = authenticate(request, username=username, password=password)
-	else:
-		bReturnContext = True
-		user = request.user
+	username = request.POST.get('username', '')
+	password = request.POST.get('password', '')
+	user = authenticate(request, username=username, password=password)
+	if not user or not user.is_active:
+		dictionary['user_name_or_password_incorrect'] = True
+		return render(request, 'login.html', dictionary)
 
-	if user:
+	login(request, user)
+	next_page = request.GET.get(REDIRECT_FIELD_NAME, reverse('landing'))
+	initialize_user_session(request, user, next_page)
 
-		# just continue if user is authenticated
-		#if user.is_authenticated:
-		#	return HttpResponse()
+	if request.session.pop('force_requirements_redirect', False):
+		return HttpResponseRedirect(reverse('user_requests'), query={"view":"requirements"})
 
-		# enforce the is_active flag
-		if not user.is_active:
-			dictionary['user_name_or_password_incorrect'] = True
-			return render(request, 'login.html', dictionary)
+	try:
+		resolve(next_page)
+	except:
+		next_page = reverse('landing')
+	return HttpResponseRedirect(next_page)
 
-		login(request, user)
-		try:
-
-			# check for group affiliations and set flags
-			if user.groups.filter(name="Administrative Staff").exists():
-				request.session['administrative_staff'] = True
-			else:
-				request.session['administrative_staff'] = False
-
-			if user.groups.filter(name="Core Admin").exists():
-				request.session['core_admin'] = True
-			else:
-				request.session['core_admin'] = False
-
-			if user.groups.filter(name="Financial Admin").exists():
-				request.session['financial_admin'] = True
-			else:
-				request.session['financial_admin'] = False
-
-			if user.groups.filter(name="PI").exists():
-				request.session['pi'] = True
-			else:
-				request.session['pi'] = False
-
-			if user.groups.filter(name="Technical Staff").exists():
-				request.session['technical_staff'] = True
-			else:
-				request.session['technical_staff'] = False
-
-			# set defaults before the core count check
-			request.session['active_core'] = "none"
-			request.session['active_core_id'] = 0
-			request.session['has_core'] = "false"
-
-			# check for a Core relationship for the user
-			count = user.core_ids.all().count()
-			if count == 1:
-				# set the Core to the relevant option then redirect to the landing page
-				request.session['active_core'] = request.user.core_ids.values_list('name', flat=True).get()
-				request.session['active_core_id'] = request.user.core_ids.values_list('id', flat=True).get()
-				request.session['has_core'] = "true"
-			elif count > 1:
-				request.session['has_core'] = "true"
-				names = request.user.core_ids.values_list('name', flat=True)
-				ids = request.user.core_ids.values_list('id', flat=True)
-				active_core = ""
-				active_core_ids = ""
-
-				for n in enumerate(names):
-					active_core = active_core + str(n[1]) + ","
-
-				for i in enumerate(ids):
-					active_core_ids = active_core_ids + str(i[1]) + ","
-
-				request.session['active_core'] = str(active_core)
-				request.session['active_core_id'] = str(active_core_ids)
-
-			next_page = request.GET[REDIRECT_FIELD_NAME]
-			resolve(next_page)  # Make sure the next page is a legitimate URL for NEMO
-			if bReturnContext:
-				return context
-		except:
-			next_page = reverse('landing')
-		return HttpResponseRedirect(next_page)
-	dictionary['user_name_or_password_incorrect'] = True
-	return render(request, 'login.html', dictionary)
 
 
 @require_GET
@@ -253,112 +191,10 @@ def check_for_core(request):
 
 
 def set_ma_session(request, context):
-
-	# check if this is an anomalous user from django_microsoft_auth
-	email = request.user.email
-	username = request.user.username
-
-	if username.endswith("@psu.edu") and 1 == 0:
-		dictionary = {}
-		namecheck = username.split("@")[0]
-		users = User.objects.filter(username__icontains=namecheck, is_active=True)
-		if users.count() > 1:
-			# should not be more than one active account for a user
-			if users.count() == 2:
-				# account with username including '@psu.edu' email address probably the one created by the backend
-				id_1 = users[0].id
-				id_2 = users[1].id
-
-				# adjust microsoft auth record and deactivate bad account
-				if users[0].type_id is None:
-					u = users[0]
-					if MicrosoftAccount.objects.filter(user_id=id_1).exists():
-						ma = MicrosoftAccount.objects.get(user_id=id_1)
-						ma.user_id = id_2
-						ma.save()
-						request.user = users[1]
-						u.is_active = False
-						u.save()
-				if users[1].type_id is None:
-					u = users[1]
-					if MicrosoftAccount.objects.filter(user_id=id_2).exists():
-						ma = MicrosoftAccount.objects.get(user_id=id_2)
-						ma.user_id = id_1
-						ma.save()
-						request.user = users[0]
-						u.is_active = False
-						u.save()
-
-
-				#dictionary['login_banner'] = get_media_file_contents('login_banner.html')
-				#dictionary['user_name_or_password_incorrect'] = True
-				#return render(request, 'login.html', dictionary)
-			else:
-				# not necessarily the django_microsoft_auth problem
-				#dictionary['login_banner'] = get_media_file_contents('login_banner.html')
-				#dictionary['user_name_or_password_incorrect'] = True
-				#return render(request, 'login.html', dictionary)
-				pass
-
+	next_page = request.GET.get(REDIRECT_FIELD_NAME, reverse('landing'))
 	login(request, request.user)
-	try:
-
-		if request.user.groups.filter(name="Administrative Staff").exists():
-			request.session['administrative_staff'] = True
-		else:
-			request.session['administrative_staff'] = False	
-
-		if request.user.groups.filter(name="Core Admin").exists():
-			request.session['core_admin'] = True
-		else:
-			request.session['core_admin'] = False
-
-		if request.user.groups.filter(name="Financial Admin").exists():
-			request.session['financial_admin'] = True
-		else:
-			request.session['financial_admin'] = False
-
-		if request.user.groups.filter(name="PI").exists():
-			request.session['pi'] = True
-		else:
-			request.session['pi'] = False
-
-		if request.user.groups.filter(name="Technical Staff").exists():
-			request.session['technical_staff'] = True
-		else:
-			request.session['technical_staff'] = False
-
-		# set defaults before the core count check
-		request.session['active_core'] = "none"
-		request.session['active_core_id'] = 0
-		request.session['has_core'] = "false"
-
-		count = request.user.core_ids.all().count()
-		if count == 1:
-			# set the Core to the relevant option then redirect to the landing page
-			request.session['active_core'] = request.user.core_ids.values_list('name', flat=True).get()
-			request.session['active_core_id'] = request.user.core_ids.values_list('id', flat=True).get()
-			request.session['has_core'] = "true"
-		elif count > 1:
-			request.session['has_core'] = "true"
-			names = request.user.core_ids.values_list('name', flat=True)
-			ids = request.user.core_ids.values_list('id', flat=True)
-			active_core = ""
-			active_core_ids = ""
-
-			for n in enumerate(names):
-				active_core = active_core + str(n[1]) + ","
-
-			for i in enumerate(ids):
-				active_core_ids = active_core_ids + str(i[1]) + ","
-
-			request.session['active_core'] = str(active_core)
-			request.session['active_core_id'] = str(active_core_ids)
-
-	except Exception as e:
-		logger = getLogger(__name__)
-		logger.error(f"Error setting session variables in set_ma_session for user {username}: {e}")
-
+	initialize_user_session(request, request.user, next_page)
+	# Return context only; microsoft_auth will perform its own redirect
 	return context
 
 
@@ -375,3 +211,92 @@ def csrf_failure(request, reason=""):
 	response.write(msg)
 
 	return response 
+
+
+def initialize_user_session(request, user, next_page):
+	# Group flags
+	flags = {
+		"administrative_staff": user.groups.filter(name="Administrative Staff").exists(),
+		"core_admin": user.groups.filter(name="Core Admin").exists(),
+		"financial_admin": user.groups.filter(name="Financial Admin").exists(),
+		"pi": user.groups.filter(name="PI").exists(),
+		"technical_staff": user.groups.filter(name="Technical Staff").exists(),
+	}
+	request.session.update(flags)
+
+	# Core relationships
+	cores = list(user.core_ids.values_list('name', 'id'))
+	if not cores:
+		request.session.update({
+			"active_core": "none",
+			"active_core_id": 0,
+			"has_core": "false",
+		})
+	elif len(cores) == 1:
+		name, cid = cores[0]
+		request.session.update({
+			"active_core": name,
+			"active_core_id": cid,
+			"has_core": "true",
+		})
+	else:
+		names = ",".join([c[0] for c in cores])
+		ids = ",".join([str(c[1]) for c in cores])
+		request.session.update({
+			"active_core": names,
+			"active_core_id": ids,
+			"has_core": "true",
+		})
+
+	# Requirements check: create missing login requirements and set redirect flag
+	request.session['force_requirements_redirect'] = False
+	login_reqs = Requirement.objects.filter(login_requirement_flag=True)
+	existing = set(UserRequirementProgress.objects.filter(user=user).values_list('requirement_id', flat=True))
+	missing = [r for r in login_reqs if r.id not in existing]
+	if missing:
+		for r in missing:
+			UserRequirementProgress.objects.create(
+				user=user,
+				requirement=r,
+				status='not_started',
+				updated=timezone.now(),
+			)
+		request.session['force_requirements_redirect'] = True
+
+	return next_page
+
+
+@require_GET
+def post_login_redirect(request, user):
+	next_page = request.GET.get(REDIRECT_FIELD_NAME, reverse('landing'))
+	initialize_user_session(request, user, next_page)
+	if request.session.pop('force_requirements_redirect', False):
+		return HttpResponseRedirect(reverse('user_requests'), query={"view":"requirements"})
+	return HttpResponseRedirect(reverse('landing'))
+
+
+@require_GET
+def debug_session_info(request):
+	"""Temporary view to debug session configuration"""
+	import datetime
+	
+	session_key = request.session.session_key
+	session_age = settings.SESSION_COOKIE_AGE if hasattr(settings, 'SESSION_COOKIE_AGE') else 'Not set'
+	session_engine = settings.SESSION_ENGINE if hasattr(settings, 'SESSION_ENGINE') else 'Not set'
+	session_save_every = settings.SESSION_SAVE_EVERY_REQUEST if hasattr(settings, 'SESSION_SAVE_EVERY_REQUEST') else 'Not set'
+	
+	# Check when session expires
+	if hasattr(request.session, 'get_expiry_date'):
+		expiry = request.session.get_expiry_date()
+	else:
+		expiry = 'Unknown'
+	
+	return JsonResponse({
+		'session_key': session_key,
+		'session_cookie_age_seconds': session_age,
+		'session_cookie_age_hours': session_age / 3600 if isinstance(session_age, int) else 'N/A',
+		'session_engine': session_engine,
+		'session_save_every_request': session_save_every,
+		'session_expires_at': str(expiry),
+		'current_time': str(timezone.now()),
+	})

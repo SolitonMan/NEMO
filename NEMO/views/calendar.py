@@ -1,32 +1,113 @@
 import io
-from datetime import timedelta, datetime
+import json
+import logging
+from collections import defaultdict
+from datetime import timedelta
 from http import HTTPStatus
-from logging import getLogger
 from re import match, search
 
+import requests
+import datetime
+import pytz
+from icalendar import Calendar, Event
+from dateutil.rrule import rrulestr
+from dateutil.tz import gettz, UTC
+from icalendar.prop import vDDDLists
+
 from django.conf import settings
+from django.contrib import messages
 from django.contrib.admin.views.decorators import staff_member_required
 from django.contrib.auth.decorators import login_required, permission_required
 from django.contrib.postgres.aggregates import ArrayAgg
 from django.core.mail import send_mail, EmailMessage
 from django.db.models import F, Q, CharField, Value
 from django.db.models.functions import Concat
-from django.http import HttpResponseBadRequest, HttpResponse, HttpResponseNotFound, HttpResponseRedirect
+from django.http import HttpResponseBadRequest, HttpResponse, HttpResponseNotFound, HttpResponseRedirect, JsonResponse
 from django.shortcuts import render, get_object_or_404, redirect
 from django.template import Template, Context
+from django.urls import reverse
 from django.utils import timezone, dateformat
 from django.views.decorators.http import require_GET, require_POST
 from django.utils.html import escape
+from django.utils.dateparse import parse_datetime
 from django.utils.safestring import mark_safe
 
 from NEMO.decorators import disable_session_expiry_refresh
-from NEMO.models import Tool, Reservation, Configuration, ReservationConfiguration, ReservationProject, ReservationNotification, Consumable, UsageEvent, UsageEventProject, AreaAccessRecord, StaffCharge, StaffChargeProject, User, Project, ScheduledOutage, ScheduledOutageCategory, UserProfile, UserProfileSetting, Sample, ProbationaryQualifications
+from NEMO.forms import MultiCalendarForm, ToolDurationFormSet, SingleToolScheduleForm, MultiUserTrainingSetupForm, TraineeProjectFormSet
+from NEMO.models import Tool, Reservation, Configuration, ReservationConfiguration, ReservationProject, ReservationNotification, Consumable, UsageEvent, UsageEventProject, AreaAccessRecord, StaffCharge, StaffChargeProject, User, Project, ScheduledOutage, ScheduledOutageCategory, UserProfile, UserProfileSetting, Sample, ToolRequirement, Requirement, UserRequirementProgress, ProbationaryQualifications, TrainingSession
 from NEMO.utilities import EmailCategory, create_email_log, bootstrap_primary_color, create_email_attachment, extract_times, extract_dates, format_datetime, parse_parameter_string
 from NEMO.views.constants import ADDITIONAL_INFORMATION_MAXIMUM_LENGTH
 from NEMO.views.customization import get_customization, get_media_file_contents
 from NEMO.views.policy import check_policy_to_save_reservation, check_policy_to_cancel_reservation, check_policy_to_create_outage
+from NEMO.views.requirements_admin import evaluate_requirements
+from NEMO.views.users import get_leaf_requirements
 from NEMO.widgets.tool_tree import ToolTree
 
+
+TRAINING_SESSION_DEFAULT_DURATION = 120
+SEQUENTIAL_TOOL_SLOT_LIMIT = 6
+
+def _can_use_sequential_slot(user, tool):
+	qualification = ProbationaryQualifications.objects.filter(
+		user=user,
+		tool=tool,
+		disabled=False,
+	).first()
+
+	if user.is_staff:
+		user_core_ids = user.core_ids.values_list("id", flat=True)
+		if tool.core_id.id in user_core_ids:
+			return True
+		if qualification:
+			return not qualification.probationary_user
+		return False
+
+	return bool(qualification and not qualification.disabled)
+
+def _sequential_slot_allowed(candidate, duration, limited_access):
+	timezone_name = timezone.get_current_timezone()
+	local_candidate = candidate.astimezone(timezone_name)
+	local_end = (candidate + duration).astimezone(timezone_name)
+
+	if limited_access and local_candidate.weekday() > 4:
+		return False
+
+	start_limit = local_candidate.replace(hour=8, minute=0, second=0, microsecond=0)
+	end_limit = local_candidate.replace(hour=18, minute=0, second=0, microsecond=0)
+
+	return local_candidate >= start_limit and local_end <= end_limit
+
+def _round_to_hour(value):
+	if value.minute or value.second or value.microsecond:
+		return value.replace(
+			minute=0,
+			second=0,
+			microsecond=0,
+		) + timedelta(hours=1)
+	return value.replace(second=0, microsecond=0)
+
+def _slot_is_available(tool, candidate, duration):
+	candidate_end = candidate + duration
+
+	reservations = Reservation.objects.filter(
+		tool=tool,
+		cancelled=False,
+		missed=False,
+		shortened=False,
+		start__lt=candidate_end,
+		end__gt=candidate,
+	)
+
+	if reservations.exists():
+		return False
+
+	outages = ScheduledOutage.objects.filter(
+		Q(tool=tool) | Q(resource__fully_dependent_tools=tool),
+		start__lt=candidate_end,
+		end__gt=candidate,
+	)
+
+	return not outages.exists()
 
 @login_required
 @require_GET
@@ -55,6 +136,7 @@ def calendar(request, tool_id=None, qualified_only=None, core_only=None):
 			tools = tools.filter(Q(core_id__in=request.user.core_ids.all()) | Q(id__in=qualified_tool_ids)).order_by('category', 'name')
 			ctools = ctools.filter(Q(core_id__in=request.user.core_ids.all()) | Q(id__in=qualified_tool_ids)).order_by('category', 'name')
 
+
 	# create searchable names for tools that include the category
 	categorized_tools = "["
 	for t in ctools:
@@ -62,10 +144,10 @@ def calendar(request, tool_id=None, qualified_only=None, core_only=None):
 	categorized_tools = categorized_tools.rstrip(",") + "]"
 	categorized_tools = mark_safe(categorized_tools)
 
-	rendered_tool_tree_html = ToolTree().render(None, {'tools': tools})
-
 	if tool_id is None:
 		tool_id = 0
+
+	rendered_tool_tree_html = ToolTree().render(None, {'tools': tools}, selected_tool_id=tool_id)
 
 	dictionary = {
 		'rendered_tool_tree_html': rendered_tool_tree_html,
@@ -320,7 +402,7 @@ def specific_user_feed(request, user, start, end):
 @login_required
 @require_POST
 def create_reservation(request):
-	logger = getLogger(__name__)
+	logger = logging.getLogger(__name__)
 
 	""" Create a reservation for a user. """
 	try:
@@ -1249,7 +1331,7 @@ def do_cancel_unused_reservations():
 			continue
 		# Calculate the timestamp of how long a user can be late for a reservation.
 		threshold = (timezone.now() - timedelta(minutes=tool.missed_reservation_threshold))
-		threshold = datetime.replace(threshold, second=0, microsecond=0)  # Round down to the nearest minute.
+		threshold = datetime.datetime.replace(threshold, second=0, microsecond=0)  # Round down to the nearest minute.
 		# Find the reservations that began exactly at the threshold.
 		reservation = Reservation.objects.filter(cancelled=False, missed=False, shortened=False, tool=tool, user__is_staff=False, start=threshold, end__gt=timezone.now())
 		for r in reservation:
@@ -1415,7 +1497,7 @@ def create_ics_for_reservation(request, reservation, cancelled=False):
 	uid = 'UID:'+str(reservation.id)+'\n'
 	sequence = 'SEQUENCE:2\n' if cancelled else 'SEQUENCE:0\n'
 	priority = 'PRIORITY:5\n' if cancelled else 'PRIORITY:0\n'
-	now = datetime.utcnow().strftime('%Y%m%dT%H%M%SZ')
+	now = datetime.datetime.utcnow().strftime('%Y%m%dT%H%M%SZ')
 	start = reservation.start.strftime('%Y%m%dT%H%M%SZ')
 	end = reservation.end.strftime('%Y%m%dT%H%M%SZ')
 	#now = timezone.now()
@@ -1441,3 +1523,1254 @@ def create_ics_for_reservation(request, reservation, cancelled=False):
 
 	attachment = create_email_attachment(ics, maintype='text', subtype='calendar', method=method_name)
 	return attachment
+
+
+@staff_member_required(login_url=None)
+def multi_calendar_view(request):
+
+	local_tz = pytz.timezone(settings.TIME_ZONE)
+
+	def format_slot(slot):
+		# slot can be a tuple (start, end, tool_id) or a dict
+		if isinstance(slot, dict):
+			return {
+				"start": slot.get("start"),
+				"end": slot.get("end"),
+				"tool_id": slot.get("tool_id"),
+			}
+		elif isinstance(slot, (list, tuple)):
+			# Defensive: handle both (start, end, tool_id) and (start, end)
+			if len(slot) == 3:
+				return {
+					"start": timezone.localtime(slot[0], local_tz).strftime("%m/%d/%Y %I:%M %p"),
+					"end": timezone.localtime(slot[1], local_tz).strftime("%m/%d/%Y %I:%M %p"),
+					"tool_id": slot[2],
+				}
+			elif len(slot) == 2:
+				return {
+					"start": timezone.localtime(slot[0], local_tz).strftime("%m/%d/%Y %I:%M %p"),
+					"end": timezone.localtime(slot[1], local_tz).strftime("%m/%d/%Y %I:%M %p"),
+					"tool_id": None,
+				}
+		# fallback
+		return {}
+
+	tool_list = Tool.objects.filter(visible=True).order_by('category', 'name')
+	events = []
+	error_messages = []
+	slot_duration = None
+	window_start = None
+	window_end = None
+	tools_selected = None
+
+	if request.method == "POST":
+		form = MultiCalendarForm(request.POST)
+		if form.is_valid():
+
+			slot_duration = form.cleaned_data['slot_duration']
+			window_start = form.cleaned_data['window_start']
+			window_end = form.cleaned_data['window_end']
+
+			# The datetime-local widget submits naive local wall-clock time; localize it properly
+			# instead of assuming it's already UTC.
+			if window_start and window_start.tzinfo is None:
+				window_start = local_tz.localize(window_start)
+			if window_end and window_end.tzinfo is None:
+				window_end = local_tz.localize(window_end)
+
+			# Parse manual ICS URLs as "Short Name:URL"
+			manual_url_map = {}
+			for line in form.cleaned_data['ics_urls'].splitlines():
+				line = line.strip()
+				if not line:
+					continue
+				if ':' in line:
+					short_name, url = line.split(':', 1)
+					manual_url_map[url.strip()] = short_name.strip()
+				else:
+					manual_url_map[line] = line  # fallback: use URL as name
+
+			# User-selected calendar links
+			selected_users = form.cleaned_data.get('users_with_calendars')
+			user_url_map = {}
+			if selected_users:
+				for u in selected_users:
+					if u.user_shareable_calendar_link:
+						user_url_map[u.user_shareable_calendar_link] = u.get_full_name()
+
+			# Combine all URLs and their sources
+			all_url_map = {**user_url_map, **manual_url_map}
+
+			for url, source_name in all_url_map.items():
+				try:
+					response = requests.get(url, timeout=10)
+					response.raise_for_status()
+					cal = Calendar.from_ical(response.text)
+					for component in cal.walk():
+						if component.name == "VEVENT":
+							event = Event.from_ical(component.to_ical())
+							dtstart = event.get('dtstart')
+							dtend = event.get('dtend')
+							summary = event.get('summary')
+							location = event.get('location')
+							rrule = event.get('rrule')
+							exdate = event.get('exdate')
+							event_json = extract_event_properties(event)
+
+							if not dtstart or not summary:
+								continue
+
+							start_dt = dtstart.dt if hasattr(dtstart, 'dt') else dtstart
+							end_dt = dtend.dt if dtend and hasattr(dtend, 'dt') else None
+						
+							# Ensure timezone awareness
+							if isinstance(start_dt, datetime.datetime) and start_dt.tzinfo is None:
+								start_dt = start_dt.replace(tzinfo=UTC)
+							if isinstance(end_dt, datetime.datetime) and end_dt and end_dt.tzinfo is None:
+								end_dt = end_dt.replace(tzinfo=UTC)
+
+							# Recurrence handling
+							if rrule:
+								# Build exclusion set
+								exdates = set()
+								if exdate:
+									if isinstance(exdate, vDDDLists):
+										ex_items = exdate.dts
+									elif isinstance(exdate, list):
+										ex_items = exdate
+									else:
+										ex_items = [exdate]
+									for ex_item in ex_items:
+										actual_ex_dt = ex_item.dt if hasattr(ex_item, 'dt') else ex_item
+										if isinstance(actual_ex_dt, (datetime.date, datetime.datetime)):
+											exdates.add(actual_ex_dt.date())
+
+								# Prepare rrule start
+								rrule_dtstart = start_dt
+								if isinstance(rrule_dtstart, datetime.date) and not isinstance(rrule_dtstart, datetime.datetime):
+									rrule_dtstart = datetime.datetime(rrule_dtstart.year, rrule_dtstart.month, rrule_dtstart.day, 0, 0, 0)
+								if rrule_dtstart.tzinfo is None:
+									rrule_dtstart = rrule_dtstart.replace(tzinfo=UTC)
+
+								# Expand recurrences for the next N days (e.g., 30 days)
+								rule_set = rrulestr(rrule.to_ical().decode('utf-8'), dtstart=rrule_dtstart)
+								occurrences = rule_set.between(window_start, window_end, inc=True)
+
+								for occ_start in occurrences:
+									occ_date = occ_start.date()
+									if occ_date not in exdates:
+										occ_end = occ_start + (end_dt - start_dt if end_dt else datetime.timedelta(hours=1))
+										events.append({
+											"source": source_name,
+											"title": str(summary),
+											"start": ensure_datetime(occ_start),
+											"end": ensure_datetime(occ_end),
+											"location": str(location) if location else "",
+											"type": "external",
+											"event_json": event_json
+										})
+							else:
+							# Non-recurring event
+								events.append({
+									"source": source_name,
+									"title": str(summary),
+									"start": ensure_datetime(start_dt),
+									"end": ensure_datetime(end_dt),
+									"location": str(location) if location else "",
+									"type": "external",
+									"event_json": event_json
+								})
+				except Exception as e:
+					import traceback
+					error_msg = f"Failed to load {url}: {str(e)}"
+					error_messages.append(error_msg)
+					error_messages.append(traceback.format_exc())
+					# Log the full error for debugging
+					logging.error(f"Error parsing calendar from {url}: {str(e)}")
+					logging.error(traceback.format_exc())
+			error_messages.append(f"DEBUG: Total events parsed: {len(events)}")
+			error_messages.append(f"DEBUG: Window: {window_start} to {window_end}")
+
+			# Handle LEO tool reservations
+			tools = form.cleaned_data['tools_selected']
+			tools_selected = tools
+			if tools:
+				reservations = Reservation.objects.filter(
+					tool__in=tools, cancelled=False, missed=False, shortened=False
+				)
+				for r in reservations:
+					events.append({
+						"source": "LEO",
+						"title": f"{r.tool.name} reservation",
+						"start": ensure_datetime(r.start),
+						"end": ensure_datetime(r.end),
+						"location": "",
+						"type": "leo",
+						"event_json": None
+					})
+	else:
+		form = MultiCalendarForm()
+
+	now = datetime.datetime.now(UTC)
+	events = [e for e in events if e["start"] and e["start"] >= now]
+
+	# Sort events by start time
+	events.sort(key=lambda e: e["start"] if e["start"] else datetime.datetime.max)
+
+	# Group events by source
+	events_by_source = defaultdict(list)
+	for e in events:
+		events_by_source[e["source"]].append(e)
+
+	# Convert to a list of lists for find_available_slots
+	events_grouped = list(events_by_source.values())
+
+	available_slots = []
+	if (
+		slot_duration is not None
+		and window_start is not None
+		and window_end is not None
+		and tools  # Only call if there are selected tools
+	):
+		for tool in tools:
+			# Filter events for this tool
+			tool_events = [e for e in events if e.get("type") == "leo" and e.get("source") == "LEO" and e.get("title", "").startswith(tool.name)]
+			# You may need to adjust the above filter to match your event structure
+			events_grouped = [tool_events]  # You may want to include other event sources as well
+			slots = find_available_slots(events_grouped, slot_duration, window_start, window_end, 3, tool.id)
+			available_slots.extend([format_slot(slot) for slot in slots])
+
+	if available_slots:
+		available_slots = [format_slot(slot) for slot in available_slots]
+
+	return render(request, "calendar/multi_calendar.html", {
+		"form": form,
+		"events": events,
+		"available_slots": available_slots,
+		"errors": error_messages,
+		"tool_requirements": _get_tool_requirements_with_status(request.user),
+		"tool_list": tool_list,
+		"tools_selected": tools_selected,
+	})
+
+def ensure_datetime(dt):
+	if isinstance(dt, datetime.datetime):
+		if dt.tzinfo is None:
+			# Make naive datetimes UTC-aware
+			return dt.replace(tzinfo=UTC)
+		return dt
+	elif isinstance(dt, datetime.date):
+		# Convert date to UTC-aware datetime at midnight
+		return datetime.datetime(dt.year, dt.month, dt.day, tzinfo=UTC)
+	return dt
+
+def find_available_slots(list_of_events, duration_minutes, window_start, window_end, max_results=3, tool_id=None, enforce_business_hours=True):
+	# list_of_events: list of lists of {"start": datetime, "end": datetime}
+	# duration_minutes: int
+	# window_start, window_end: datetime
+	# Returns: list of (start, end) tuples
+
+	def get_free_intervals(busy, window_start, window_end):
+		busy = sorted([(e["start"], e["end"]) for e in busy if e["start"] and e["end"]])
+		merged = []
+		for s, e in busy:
+			if not merged or s > merged[-1][1]:
+				merged.append([s, e])
+			else:
+				merged[-1][1] = max(merged[-1][1], e)
+		free = []
+		prev_end = window_start
+		for s, e in merged:
+			if s > prev_end:
+				free.append((prev_end, s))
+			prev_end = max(prev_end, e)
+		if prev_end < window_end:
+			free.append((prev_end, window_end))
+		return free
+
+	def intersect_intervals(lists):
+		if not lists:
+			return []
+		result = lists[0]
+		for free in lists[1:]:
+			new_result = []
+			i, j = 0, 0
+			while i < len(result) and j < len(free):
+				a_start, a_end = result[i]
+				b_start, b_end = free[j]
+				start = max(a_start, b_start)
+				end = min(a_end, b_end)
+				if start < end:
+					new_result.append((start, end))
+				if a_end < b_end:
+					i += 1
+				else:
+					j += 1
+			result = new_result
+			if not result:
+				break
+		return result
+
+	def is_business_hours(dt_start, dt_end):
+		# Monday=0, Sunday=6
+		if dt_start.weekday() > 4 or dt_end.weekday() > 4:
+			return False
+		business_start = dt_start.replace(hour=8, minute=0, second=0, microsecond=0)
+		business_end = dt_start.replace(hour=17, minute=0, second=0, microsecond=0)
+		return (dt_start >= business_start and dt_end <= business_end)
+
+	# 1. Get free intervals for each source
+	free_intervals_per_source = [
+		get_free_intervals(events, window_start, window_end)
+		for events in list_of_events
+	]
+
+	# 2. Intersect all free intervals
+	common_free = intersect_intervals(free_intervals_per_source)
+
+	# 3. Find slots of required duration, optionally restricted to business hours
+	slots = []
+	delta = datetime.timedelta(minutes=int(duration_minutes))
+	step = datetime.timedelta(minutes=15)
+	for s, e in common_free:
+		slot_start = s
+		while slot_start + delta <= e:
+			slot_end = slot_start + delta
+			if not enforce_business_hours or is_business_hours(slot_start, slot_end):
+				slots.append((slot_start, slot_end, tool_id))
+				if len(slots) >= max_results:
+					return slots
+				slot_start = slot_end  # Jump to end of this slot instead of stepping by 15 min
+			else:
+				slot_start += step  # Only step by 15 min if slot wasn't in business hours
+	return slots
+
+
+def find_next_available_slot(tool, duration_minutes, after_time):
+	# Find the next available slot for the tool after 'after_time'
+	# This is a simplified version; you may want to use your existing logic for business hours, etc.
+	busy = Reservation.objects.filter(
+		tool=tool,
+		cancelled=False,
+		missed=False,
+		shortened=False,
+		end__gt=after_time
+	).order_by('start')
+
+	slot_start = after_time
+	slot_end = slot_start + datetime.timedelta(minutes=duration_minutes)
+	for res in busy:
+		if slot_end <= res.start:
+			return slot_start, slot_end
+		slot_start = max(slot_start, res.end)
+		slot_end = slot_start + datetime.timedelta(minutes=duration_minutes)
+	return slot_start, slot_end
+
+GRID_WINDOW_START_HOUR = 6
+GRID_WINDOW_END_HOUR = 20
+GRID_HEIGHT_PX = 840
+
+def _build_grid_day_events(events, local_tz, day_date):
+	day_start = local_tz.localize(datetime.datetime.combine(day_date, datetime.time(0, 0)))
+	day_end = day_start + timedelta(days=1)
+	window_start = day_start.replace(hour=GRID_WINDOW_START_HOUR)
+	window_end = day_start.replace(hour=GRID_WINDOW_END_HOUR)
+
+	day_events = []
+	for event in events:
+		ev_start = timezone.localtime(event["start"], local_tz)
+		ev_end = timezone.localtime(event["end"], local_tz)
+
+		if ev_end <= day_start or ev_start >= day_end:
+			continue
+
+		clipped_start = max(ev_start, window_start)
+		clipped_end = min(ev_end, window_end)
+
+		if clipped_end <= clipped_start:
+			continue
+
+		top_minutes = (clipped_start - window_start).total_seconds() / 60
+		height_minutes = (clipped_end - clipped_start).total_seconds() / 60
+		pixels_per_minute = GRID_HEIGHT_PX / ((GRID_WINDOW_END_HOUR - GRID_WINDOW_START_HOUR) * 60)
+
+		top_px = max(0, min(GRID_HEIGHT_PX, round(top_minutes * pixels_per_minute)))
+		height_px = max(0, min(GRID_HEIGHT_PX - top_px, round(height_minutes * pixels_per_minute)))
+
+		day_events.append({
+			"css_class": event["css_class"],
+			"top_px": top_px,
+			"height_px": height_px,
+			"start_label": ev_start.strftime("%I:%M %p").lstrip("0"),
+			"end_label": ev_end.strftime("%I:%M %p").lstrip("0"),
+			"tool": event["tool"],
+			"user": event["user"],
+		})
+
+	return day_events
+
+
+@login_required
+def sequential_tool_schedule(
+	request=None,
+	tool=None,
+	user=None,
+	start=None,
+	end=None,
+	duration=None,
+	limit=SEQUENTIAL_TOOL_SLOT_LIMIT,
+	offset=0,
+):
+	# Handle AJAX "More options" requests.
+	if request is not None and hasattr(request, "GET") and request.GET.get("json") == "1":
+		try:
+			offset = max(0, int(request.GET.get("offset", offset)))
+			limit = max(1, int(request.GET.get("limit", limit)))
+			tool = get_object_or_404(Tool, id=request.GET.get("tool"))
+			duration = timedelta(minutes=int(request.GET.get("duration", 60)))
+			start = parse_datetime(request.GET.get("start"))
+			end = parse_datetime(request.GET.get("end"))
+
+			if duration <= timedelta(0):
+				raise ValueError("Duration must be greater than zero.")
+			if start is None or end is None:
+				raise ValueError("Invalid date range.")
+		except (TypeError, ValueError, Tool.DoesNotExist):
+			return JsonResponse(
+				{"error": "Invalid scheduling parameters."},
+				status=400,
+			)
+
+		local_timezone = pytz.timezone(settings.TIME_ZONE)
+
+		if timezone.is_naive(start):
+			start = local_timezone.localize(start)
+		if timezone.is_naive(end):
+			end = local_timezone.localize(end)
+
+		qualification = ProbationaryQualifications.objects.filter(
+			user=request.user,
+			tool=tool,
+			disabled=False,
+		).first()
+		limited_access = bool(
+			qualification
+			and qualification.probationary_user
+			and not (
+				request.user.is_staff
+				and tool.core_id.id
+				in request.user.core_ids.values_list("id", flat=True)
+			)
+		)
+
+		slots = []
+		accepted = 0
+		candidate = _round_to_hour(start)
+		step = duration if duration <= timedelta(hours=2) else timedelta(hours=2)
+
+		if _can_use_sequential_slot(request.user, tool):
+			while candidate + duration <= end:
+				if (
+					_sequential_slot_allowed(candidate, duration, limited_access)
+					and _slot_is_available(tool, candidate, duration)
+				):
+					if accepted >= offset:
+						slots.append({
+							"start": candidate.isoformat(),
+							"end": (candidate + duration).isoformat(),
+						})
+						if len(slots) == limit + 1:
+							break
+					accepted += 1
+
+				candidate += step
+
+		has_more = len(slots) > limit
+		slots = slots[:limit]
+
+		return JsonResponse({
+			"slots": slots,
+			"has_more": has_more,
+			"next_offset": offset + len(slots),
+		})
+
+	# Render the normal HTML search page.
+	form = SingleToolScheduleForm(request.GET or None, user=request.user)
+	available_slots = []
+	grid_days = []
+	errors = []
+	selected_tool = None
+	has_more = False
+	next_offset = 0
+
+	tools = form.fields["tool"].queryset
+	cat_tools = mark_safe(json.dumps([
+		{"name": f"{tool.category}/{tool.name}", "id": tool.id}
+		for tool in tools
+	]))
+
+	if request.GET:
+		if not form.is_valid():
+			errors = [
+				error
+				for field_errors in form.errors.values()
+				for error in field_errors
+			]
+		else:
+			selected_tool = form.cleaned_data["tool"]
+			project = form.cleaned_data["project"]
+			duration = timedelta(minutes=form.cleaned_data["duration"])
+
+			local_timezone = pytz.timezone(settings.TIME_ZONE)
+			offset = max(0, int(request.GET.get("offset", 0)))
+
+			start = local_timezone.localize(
+				datetime.datetime.combine(
+					form.cleaned_data["start_date"],
+					datetime.time(8, 0),
+				)
+			)
+			end = local_timezone.localize(
+				datetime.datetime.combine(
+					form.cleaned_data["end_date"],
+					datetime.time(18, 0),
+				)
+			)
+
+			qualification = ProbationaryQualifications.objects.filter(
+				user=request.user,
+				tool=selected_tool,
+				disabled=False,
+			).first()
+			limited_access = bool(
+				qualification
+				and qualification.probationary_user
+				and not (
+					request.user.is_staff
+					and selected_tool.core_id.id
+					in request.user.core_ids.values_list("id", flat=True)
+				)
+			)
+
+			slots = []
+			accepted = 0
+			candidate = _round_to_hour(start)
+			step = duration if duration <= timedelta(hours=2) else timedelta(hours=2)
+
+			if _can_use_sequential_slot(request.user, selected_tool):
+				while candidate + duration <= end:
+					if (
+						_sequential_slot_allowed(
+							candidate,
+							duration,
+							limited_access,
+						)
+						and _slot_is_available(
+							selected_tool,
+							candidate,
+							duration,
+						)
+					):
+						if accepted >= offset:
+							slots.append({
+								"start": candidate.strftime(
+									"%m/%d/%Y %I:%M %p"
+								),
+								"end": (candidate + duration).strftime(
+									"%m/%d/%Y %I:%M %p"
+								),
+								"start_full": candidate,
+								"end_full": candidate + duration,
+								"tool_id": selected_tool.id,
+								"project_id": project.id,
+							})
+							if len(slots) == SEQUENTIAL_TOOL_SLOT_LIMIT + 1:
+								break
+						accepted += 1
+					candidate += step
+
+			has_more = len(slots) > SEQUENTIAL_TOOL_SLOT_LIMIT
+			available_slots = slots[:SEQUENTIAL_TOOL_SLOT_LIMIT]
+			next_offset = offset + len(available_slots)
+
+			day = form.cleaned_data["start_date"]
+			while day <= form.cleaned_data["end_date"]:
+				next_day = day + timedelta(days=1)
+				day_events = []
+
+				day_start = local_timezone.localize(
+					datetime.datetime.combine(day, datetime.time(0, 0))
+				)
+				day_end = local_timezone.localize(
+					datetime.datetime.combine(next_day, datetime.time(0, 0))
+				)
+
+				tool_reservations = Reservation.objects.filter(
+					tool=selected_tool,
+					cancelled=False,
+					missed=False,
+					shortened=False,
+					start__lt=day_end,
+					end__gt=day_start,
+				)
+
+				for reservation in tool_reservations:
+					day_events.append({
+						"css_class": "grid-tool-busy",
+						"start": reservation.start,
+						"end": reservation.end,
+						"tool": reservation.tool,
+						"user": reservation.user,
+					})
+
+				outages = ScheduledOutage.objects.filter(
+					Q(tool=selected_tool)
+					| Q(resource__fully_dependent_tools=selected_tool),
+					start__lt=day_end,
+					end__gt=day_start,
+				)
+
+				for outage in outages:
+					day_events.append({
+						"css_class": "grid-outage",
+						"start": outage.start,
+						"end": outage.end,
+						"tool": outage.tool,
+						"user": outage.creator,
+					})
+
+				user_reservations = Reservation.objects.filter(
+					user=request.user,
+					cancelled=False,
+					missed=False,
+					shortened=False,
+					start__lt=day_end,
+					end__gt=day_start,
+				).exclude(tool=selected_tool)
+
+				for reservation in user_reservations:
+					day_events.append({
+						"css_class": "grid-other-reservation",
+						"start": reservation.start,
+						"end": reservation.end,
+						"tool": reservation.tool,
+						"user": reservation.user,
+					})
+
+				grid_days.append({
+					"date": day,
+					"events": _build_grid_day_events(
+						day_events,
+						local_timezone,
+						day,
+					),
+				})
+				day = next_day
+
+	if available_slots == [] and selected_tool is not None:
+		errors.append(f"No results were found for the {selected_tool}")
+
+	dictionary = {
+		"form": form,
+		"selected_tool": selected_tool,
+		"available_slots": available_slots,
+		"grid_days": grid_days,
+		"errors": errors,
+		"cat_tools": cat_tools,
+		"has_more": has_more,
+		"next_offset": next_offset,
+	}
+
+	return render(
+		request,
+		"calendar/sequential_tool_schedule.html",
+		dictionary,
+	)
+
+
+@staff_member_required(login_url=None)
+def tool_training_schedule(request):
+	tools = Tool.objects.filter(visible=True, operational=True).order_by('name')
+	available_slots = []
+	errors = []
+	selected_tool_id = request.GET.get("tool_id")
+	duration = request.GET.get("duration")
+	tool = None
+	owner = None
+	user = request.user
+	meets = False
+	missing = []
+
+	if selected_tool_id:
+		try:
+			tool = Tool.objects.get(id=selected_tool_id)
+			owner = tool.primary_owner
+			user = request.user
+
+			# evaluate requirements 
+			meets, missing = evaluate_requirements(user, tool)
+
+			# Collect calendar URLs
+			user_url = user.user_shareable_calendar_link
+			owner_url = owner.user_shareable_calendar_link
+
+			# Fetch busy events for user and owner
+			def fetch_busy(url):
+				events = []
+				if url:
+					try:
+						resp = requests.get(url, timeout=10)
+						resp.raise_for_status()
+						cal = Calendar.from_ical(resp.text)
+						for component in cal.walk():
+							if component.name == "VEVENT":
+								event = Event.from_ical(component.to_ical())
+								dtstart = event.get('dtstart')
+								dtend = event.get('dtend')
+								if dtstart and dtend:
+									start = dtstart.dt if hasattr(dtstart, 'dt') else dtstart
+									end = dtend.dt if hasattr(dtend, 'dt') else dtend
+									events.append({"start": ensure_datetime(start), "end": ensure_datetime(end)})
+					except Exception as e:
+						errors.append(f"Failed to load calendar: {e}")
+				return events
+
+			user_busy = fetch_busy(user_url)
+			owner_busy = fetch_busy(owner_url)
+
+			# Find common free slots (30 min, next 2 weeks, max 3)
+			local_tz = pytz.timezone(settings.TIME_ZONE)
+			earliest_date_str = request.GET.get("earliest_date")
+			if earliest_date_str:
+				earliest_date = datetime.datetime.strptime(earliest_date_str, "%Y-%m-%d")
+				window_start = local_tz.localize(earliest_date)
+			else:
+				window_start = timezone.now()
+			window_end = window_start + timedelta(days=14)
+			if duration:
+				slot_duration = duration
+			else:
+				slot_duration = 30  # minutes
+
+			# Tool reservations
+			tool_busy = [
+				{"start": ensure_datetime(r.start), "end": ensure_datetime(r.end)}
+				for r in Reservation.objects.filter(
+					tool=tool, 
+					cancelled=False, 
+					missed=False, 
+					shortened=False,
+					end__gte=window_start,
+					start__lte=window_end
+				)
+			]
+
+			events_grouped = [tool_busy, user_busy, owner_busy]
+			available_slots = find_available_slots(events_grouped, slot_duration, window_start, window_end, 3, tool.id)
+			available_slots = [
+				{
+					"start": timezone.localtime(s, local_tz).strftime("%m/%d/%Y %I:%M %p"),
+					"end": timezone.localtime(e, local_tz).strftime("%m/%d/%Y %I:%M %p"),
+					"start_full": timezone.localtime(s, local_tz),
+					"end_full": timezone.localtime(e, local_tz),
+					"tool_id": tool.id,
+				}
+				for s, e, t in available_slots
+			]
+		except Tool.DoesNotExist:
+			errors.append("Selected tool not found.")
+
+	return render(request, "tool_control/tool_training_schedule.html", {
+		"tools": tools,
+		"available_slots": available_slots,
+		"errors": errors,
+		"selected_tool_id": selected_tool_id,
+		"tool": tool,
+		"owner": owner,
+		"tool_user": user,
+		"tool_requirements": _get_tool_requirements_with_status(request.user),
+		"meets_requirements": meets,
+		"missing": missing,
+	})
+
+@login_required
+@require_POST
+def book_training_slot(request):
+	logging.basicConfig(level=logging.INFO)
+	logger = logging.getLogger(__name__)
+	logger.info("book_training_slot called by user: %s", request.user)
+	tool_id = request.POST.get("tool_id")
+	start_str = request.POST.get("start")
+	end_str = request.POST.get("end")
+	user = request.user
+
+	try:
+		explicit_policy_override = False
+		tool = Tool.objects.get(id=tool_id)
+		owner = tool.primary_owner
+		local_tz = pytz.timezone(settings.TIME_ZONE)
+
+		start_naive = datetime.datetime.strptime(start_str, "%m/%d/%Y %I:%M %p")
+		end_naive = datetime.datetime.strptime(end_str, "%m/%d/%Y %I:%M %p")
+
+		# Localize to the project's timezone
+		start_local = local_tz.localize(start_naive)
+		end_local = local_tz.localize(end_naive)
+
+		# Convert to UTC (if needed, Django will do this if USE_TZ=True)
+		start = start_local.astimezone(pytz.UTC)
+		end = end_local.astimezone(pytz.UTC)
+
+		# Create reservation
+		logger.info("Creating reservation for user: %s, tool: %s, start: %s, end: %s", user, tool, start, end)
+		reservation = Reservation()
+		reservation.user=user
+		reservation.creator=user
+		reservation.tool=tool
+		reservation.start=start
+		reservation.end=end
+		reservation.short_notice=False
+		reservation.created=timezone.now()
+		reservation.updated=timezone.now()
+		reservation.title="Training Session for " + str(user.get_full_name()) + " on " + str(tool.name)
+
+		policy_problems, overridable = check_policy_to_save_reservation(request, None, reservation, user, explicit_policy_override)
+		logger.info("Policy check returned: problems=%s, overridable=%s", policy_problems, overridable)
+
+		if policy_problems:
+			logger.warning("Policy problems encountered: %s", policy_problems)
+			return JsonResponse(
+				{
+					'success': False,
+					'policy_problems': policy_problems,
+					'overridable': overridable and request.user.is_staff
+				},
+				status=400
+			)
+		else:
+			reservation.save()
+			logger.info("Reservation saved for user: %s", user)
+
+		# Send calendar invites to user and owner
+		attachment = create_ics_for_reservation(request, reservation, False)
+		for recipient in [user, owner]:
+			email = EmailMessage(
+				subject=f"Training Reservation for {tool.name}",
+				body=f"You have been scheduled for training on {tool.name} from {start} to {end}.",
+				from_email="LEOHelp@psu.edu",
+				to=[recipient.email],
+				reply_to=["LEOHelp@psu.edu"]
+			)
+			email.attach(attachment)
+			create_email_log(email, EmailCategory.GENERAL)
+			email.send()
+
+		messages.success(
+			request,
+			f"Successful reservation for {tool.name} on {start_local.strftime('%A, %B %d, %Y at %I:%M %p')}"
+		)
+		return redirect(request.META.get('HTTP_REFERER', '/'))
+	except Exception as e:
+		return render(request, "tool_control/tool_training_schedule.html", {
+			"tools": Tool.objects.filter(visible=True, operational=True).order_by('name'),
+			"errors": [str(e)],
+			"available_slots": [],
+			"selected_tool_id": tool_id,
+		})
+
+def _get_tool_requirements_with_status(user):
+	tools = Tool.objects.filter(visible=True)
+	user_progress = {p.requirement_id: p for p in UserRequirementProgress.objects.filter(user=user)}
+	result = {}
+	for tool in tools:
+		# Get direct requirements for the tool
+		direct_reqs = [tr.requirement for tr in ToolRequirement.objects.filter(tool=tool)]
+		# For each direct requirement, get its leaf requirements
+		leaf_reqs = []
+		for req in direct_reqs:
+			leaf_reqs.extend(get_leaf_requirements(req))
+		# Optionally deduplicate leaf_reqs by id
+		unique_leaf_reqs = {req.id: req for req in leaf_reqs}.values()
+		reqs = []
+		for req in unique_leaf_reqs:
+			status = user_progress.get(req.id)
+			reqs.append({
+				'tool_id': tool.id,
+				'tool_name': tool.name,
+				'name': req.name,
+				'description': req.description,
+				'status': status.status if status else 'Not Started',
+				'completed_on': status.completed_on.strftime('%m/%d/%Y') if status and status.completed_on else '',
+				'expires_on': status.expires_on.strftime('%m/%d/%Y') if status and status.expires_on else '',
+			})
+		result[tool.id] = reqs
+	return result
+
+
+def extract_event_properties(event):
+	"""Extract all properties from an iCalendar event and return as JSON string."""
+	properties = {}
+	
+	# List of all standard VEVENT properties
+	property_names = [
+		'uid', 'dtstart', 'dtend', 'summary', 'description', 'location',
+		'status', 'created', 'last-modified', 'dtstamp', 'categories',
+		'class', 'priority', 'organizer', 'attendee', 'rrule', 'rdate',
+		'exdate', 'recurrence-id', 'duration', 'transp', 'url', 'attach',
+		'related-to', 'sequence', 'geo', 'contact'
+	]
+	
+	for prop_name in property_names:
+		value = event.get(prop_name)
+		if value is not None:
+			# Convert to string representation
+			if hasattr(value, 'dt'):
+				properties[prop_name] = str(value.dt)
+			elif hasattr(value, 'to_ical'):
+				properties[prop_name] = value.to_ical().decode('utf-8') if isinstance(value.to_ical(), bytes) else str(value.to_ical())
+			else:
+				properties[prop_name] = str(value)
+	
+	# Also capture any custom X- properties
+	for key in event.keys():
+		if key.lower().startswith('x-') and key not in properties:
+			value = event.get(key)
+			if value is not None:
+				properties[key] = str(value)
+	
+	# Convert to JSON string
+	return json.dumps(properties, indent=2)
+
+
+def fetch_busy_calendar(url, errors):
+	events = []
+	if not url:
+		return events
+	try:
+		resp = requests.get(url, timeout=10)
+		resp.raise_for_status()
+		cal = Calendar.from_ical(resp.text)
+		for component in cal.walk():
+			if component.name == "VEVENT":
+				event = Event.from_ical(component.to_ical())
+				dtstart = event.get('dtstart')
+				dtend = event.get('dtend')
+				if dtstart and dtend:
+					start = dtstart.dt if hasattr(dtstart, 'dt') else dtstart
+					end = dtend.dt if hasattr(dtend, 'dt') else dtend
+					events.append({"start": ensure_datetime(start), "end": ensure_datetime(end)})
+	except Exception as e:
+		errors.append("Failed to load a shared calendar: " + str(e))
+	return events
+
+
+def find_sequential_training_slots(entries, busy_lists, window_start, window_end):
+	schedule = []
+	current_time = window_start
+
+	for entry in entries:
+		if entry["type"] == "gap":
+			current_time = current_time + timedelta(minutes=entry["minutes"])
+			continue
+
+		tool = entry["tool"]
+		duration = TRAINING_SESSION_DEFAULT_DURATION
+
+		tool_busy = [
+			{"start": ensure_datetime(r.start), "end": ensure_datetime(r.end)}
+			for r in Reservation.objects.filter(
+				tool=tool, cancelled=False, missed=False, shortened=False,
+				end__gte=current_time, start__lte=window_end
+			)
+		]
+
+		events_grouped = [tool_busy] + busy_lists
+
+		slots = find_available_slots(events_grouped, duration, current_time, window_end, 1, tool.id)
+
+		if not slots:
+			return schedule, "No common available time could be found for " + str(tool.name) + " within the requested window."
+
+		start, end, _ = slots[0]
+		schedule.append({
+			"tool_id": tool.id,
+			"tool_name": tool.name,
+			"start": start.strftime("%m/%d/%Y %I:%M %p"),
+			"end": end.strftime("%m/%d/%Y %I:%M %p"),
+			"start_iso": start.isoformat(),
+			"end_iso": end.isoformat(),
+		})
+
+		current_time = end
+
+	return schedule, None
+
+
+@staff_member_required(login_url=None)
+def multi_user_training_schedule(request):
+	proposed_schedule = None
+	errors = []
+	trainees = User.objects.filter(is_active=True, projects__active=True).distinct().order_by('last_name', 'first_name')
+	tools_for_search = Tool.objects.filter(visible=True).order_by('category', 'name')
+
+	submitted_trainees = []
+	submitted_entries = []
+
+	if request.method == "POST" and request.POST.get("action") == "propose":
+		setup_form = MultiUserTrainingSetupForm(request.POST)
+
+		# Parse submitted trainee rows and echo them back regardless of validation outcome.
+		trainee_indexes = set()
+		for key in request.POST.keys():
+			m = search("^chosen_trainee__([0-9]+)$", key)
+			if m is not None:
+				trainee_indexes.add(int(m.group(1)))
+
+		trainee_project_pairs = []
+		for index in sorted(trainee_indexes):
+			user_id = request.POST.get("chosen_trainee__" + str(index))
+			project_id = request.POST.get("chosen_project__" + str(index))
+			if not user_id:
+				continue
+			trainee_user = User.objects.filter(id=user_id).first()
+			project = Project.objects.filter(id=project_id).first() if project_id and project_id != "-1" else None
+			submitted_trainees.append({
+				"entry_number": index,
+				"trainee": trainee_user,
+				"project": project,
+			})
+			if trainee_user and project:
+				trainee_project_pairs.append((trainee_user, project))
+
+		# Parse submitted tool/gap rows and echo them back regardless of validation outcome.
+		row_indexes = set()
+		for key in request.POST.keys():
+			m = search("^row_type__([0-9]+)$", key)
+			if m is not None:
+				row_indexes.add(int(m.group(1)))
+
+		entries = []
+		for index in sorted(row_indexes):
+			row_type = request.POST.get("row_type__" + str(index))
+			if row_type == "gap":
+				minutes_value = request.POST.get("gap_minutes__" + str(index))
+				minutes = int(minutes_value) if minutes_value else 0
+				submitted_entries.append({
+					"entry_number": index,
+					"row_type": "gap",
+					"gap_minutes": minutes,
+				})
+				if minutes > 0:
+					entries.append({"type": "gap", "minutes": minutes})
+			else:
+				tool_id = request.POST.get("chosen_tool__" + str(index))
+				tool_obj = Tool.objects.filter(id=tool_id).first() if tool_id else None
+				submitted_entries.append({
+					"entry_number": index,
+					"row_type": "tool",
+					"tool": tool_obj,
+				})
+				if tool_obj:
+					entries.append({"type": "tool", "tool": tool_obj})
+
+		if setup_form.is_valid() and trainee_project_pairs and any(e["type"] == "tool" for e in entries):
+			trainer = setup_form.cleaned_data['trainer']
+			session_type = int(setup_form.cleaned_data['session_type'])
+			window_start = setup_form.cleaned_data['window_start'] or timezone.now()
+			window_end = setup_form.cleaned_data['window_end'] or (window_start + timedelta(days=14))
+
+			busy_lists = []
+			for trainee, _ in trainee_project_pairs:
+				busy_lists.append(fetch_busy_calendar(trainee.user_shareable_calendar_link, errors))
+			busy_lists.append(fetch_busy_calendar(trainer.user_shareable_calendar_link, errors))
+
+			schedule, failure = find_sequential_training_slots(entries, busy_lists, window_start, window_end)
+
+			if failure:
+				errors.append(failure)
+			else:
+				proposed_schedule = schedule
+				request.session['pending_training_schedule'] = {
+					"entries": [{"tool_id": e["tool_id"], "start": e["start_iso"], "end": e["end_iso"]} for e in schedule],
+					"trainee_project_pairs": [{"trainee_id": t.id, "project_id": p.id} for t, p in trainee_project_pairs],
+					"trainer_id": trainer.id,
+					"session_type": session_type,
+				}
+		else:
+			errors.append("Please select at least one trainee with a project, at least one tool, and correct any other errors below.")
+	else:
+		setup_form = MultiUserTrainingSetupForm()
+
+	return render(request, "calendar/multi_user_training_schedule.html", {
+		"setup_form": setup_form,
+		"proposed_schedule": proposed_schedule,
+		"errors": errors,
+		"trainees": trainees,
+		"tools_for_search": tools_for_search,
+		"submitted_trainees": submitted_trainees,
+		"submitted_entries": submitted_entries,
+	})
+
+
+@staff_member_required(login_url=None)
+@require_POST
+def confirm_multi_user_training_schedule(request):
+	pending = request.session.get('pending_training_schedule')
+	if not pending:
+		return HttpResponseBadRequest("No pending schedule found. Please generate a schedule again.")
+
+	trainer = get_object_or_404(User, id=pending['trainer_id'])
+	pairs = pending['trainee_project_pairs']
+
+	session = TrainingSession()
+	session.trainer = trainer
+	session.type = pending['session_type']
+	session.date = timezone.now()
+	session.notes = request.POST.get('notes', '')
+	session.save()
+
+	for entry in pending['entries']:
+		tool = get_object_or_404(Tool, id=entry['tool_id'])
+		start = parse_datetime(entry['start'])
+		end = parse_datetime(entry['end'])
+
+		reservation = Reservation()
+		reservation.user = trainer
+		reservation.creator = request.user
+		reservation.tool = tool
+		reservation.start = start
+		reservation.end = end
+		reservation.short_notice = False
+		reservation.training_session = session
+		reservation.created = timezone.now()
+		reservation.save()
+
+		for pair in pairs:
+			trainee = get_object_or_404(User, id=pair['trainee_id'])
+			project = get_object_or_404(Project, id=pair['project_id'])
+
+			rp = ReservationProject()
+			rp.reservation = reservation
+			rp.project = project
+			rp.customer = trainee
+			rp.created = timezone.now()
+			rp.save()
+
+	del request.session['pending_training_schedule']
+
+	messages.success(request, "Training session #" + str(session.id) + " was created with " + str(len(pending['entries'])) + " reservation(s).")
+	return redirect('multi_user_training_schedule')
+
+
+@staff_member_required(login_url=None)
+@require_GET
+def multi_user_training_entry(request):
+	entry_number = int(request.GET['entry_number'])
+	return render(request, 'calendar/multi_user_training_entry.html', {'entry_number': entry_number})
+
+
+@staff_member_required(login_url=None)
+@require_GET
+def multi_user_training_tool_entry(request):
+	entry_number = int(request.GET['entry_number'])
+	row_type = request.GET.get('row_type', 'tool')
+	return render(request, 'calendar/multi_user_training_tool_entry.html', {'entry_number': entry_number, 'row_type': row_type})
+
+@login_required
+@require_POST
+def book_sequential_tool_slot(request):
+	logger = logging.getLogger(__name__)
+	tool_id = request.POST.get("tool_id")
+	project_id = request.POST.get("project_id")
+	start_str = request.POST.get("start")
+	end_str = request.POST.get("end")
+	configured = (request.POST.get('configured') == "true")
+	user = request.user
+
+	try:
+		explicit_policy_override = False
+		tool = get_object_or_404(Tool, id=tool_id)
+		project = get_object_or_404(Project, id=project_id)
+		local_tz = pytz.timezone(settings.TIME_ZONE)
+
+		start_naive = datetime.datetime.strptime(start_str, "%m/%d/%Y %I:%M %p")
+		end_naive = datetime.datetime.strptime(end_str, "%m/%d/%Y %I:%M %p")
+
+		start_local = local_tz.localize(start_naive)
+		end_local = local_tz.localize(end_naive)
+
+		start = start_local.astimezone(pytz.UTC)
+		end = end_local.astimezone(pytz.UTC)
+
+		reservation = Reservation()
+		reservation.user = user
+		reservation.creator = user
+		reservation.tool = tool
+		reservation.project = project
+		reservation.start = start
+		reservation.end = end
+		reservation.short_notice = determine_insufficient_notice(tool, start)
+		reservation.created = timezone.now()
+		reservation.updated = timezone.now()
+
+		# Run the policy check (including the requirements check) before doing anything else,
+		# including before presenting the configuration dialog. This ensures a user who cannot
+		# legally make this reservation (e.g. they don't meet the tool's requirements, or the
+		# slot is no longer available) is stopped immediately with a clear error message instead
+		# of being routed into a configuration dialog or silently failing later.
+		policy_problems, overridable = check_policy_to_save_reservation(request, None, reservation, user, explicit_policy_override)
+
+		if policy_problems:
+			messages.error(request, mark_safe(" ".join(policy_problems)), extra_tags="danger")
+			return redirect(reverse('sequential_tool_schedule'))
+
+		# If this tool requires configuration and the user hasn't submitted configuration
+		# information yet, present a configuration form before finalizing the reservation.
+		if tool.is_configurable() and not configured:
+			configuration_information = tool.get_configuration_information(user=user, start=start)
+			configuration_information['tool_id'] = tool.id
+			configuration_information['project_id'] = project.id
+			configuration_information['start'] = start_str
+			configuration_information['end'] = end_str
+			return render(request, 'calendar/sequential_tool_configuration.html', configuration_information)
+
+		if tool.is_configurable() and configured:
+			reservation.additional_information, reservation.self_configuration, res_conf = extract_configuration(request)
+			# Reservation can't be short notice if the user is configuring the tool themselves.
+			if reservation.self_configuration:
+				reservation.short_notice = False
+
+			# Configuration can change the self_configuration flag which affects short_notice,
+			# so re-run the policy check once more with the final reservation state before saving.
+			policy_problems, overridable = check_policy_to_save_reservation(request, None, reservation, user, explicit_policy_override)
+			if policy_problems:
+				messages.error(request, mark_safe(" ".join(policy_problems)), extra_tags="danger")
+				return redirect(reverse('sequential_tool_schedule'))
+		else:
+			res_conf = []
+
+		reservation.save()
+
+		for rc in res_conf:
+			if rc is not None:
+				rc.reservation = reservation
+				rc.updated = timezone.now()
+				rc.save()
+
+		res_proj = ReservationProject()
+		res_proj.reservation = reservation
+		res_proj.customer = user
+		res_proj.project = project
+		res_proj.created = timezone.now()
+		res_proj.updated = timezone.now()
+		res_proj.save()
+
+		messages.success(
+			request,
+			"Successful reservation for " + str(tool.name) + " on " + start_local.strftime('%A, %B %d, %Y at %I:%M %p')
+		)
+		return redirect(reverse('sequential_tool_schedule'))
+	except Exception as e:
+		logger.exception(str(e))
+		messages.error(request, "A problem occurred while creating your reservation: " + str(e))
+		return redirect(reverse('sequential_tool_schedule'))

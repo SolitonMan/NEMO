@@ -1,0 +1,268 @@
+{% extends "base.html" %}
+{% block content %}
+<h2>Multi-Calendar Viewer</h2>
+<form method="post" onsubmit="return on_submit();">
+    {% csrf_token %}
+
+    <div class="form-group">
+        <label for="{{ form.slot_duration.id_for_label }}">Desired Slot Duration (minutes):</label>
+        {{ form.slot_duration }}
+    </div>
+    <div class="form-group">
+        <label for="{{ form.window_start.id_for_label }}">Search Window Start:</label>
+        {{ form.window_start }}
+    </div>
+    <div class="form-group">
+        <label for="{{ form.window_end.id_for_label }}">Search Window End:</label>
+        {{ form.window_end }}
+    </div>
+
+	<div class="form-group">
+		<label for="users_with_calendars">Select Users (with shareable calendars):</label>
+		{{ form.users_with_calendars }}
+	</div>
+
+    <div class="form-group">
+        <label for="ics_urls">External Calendar URLs (one per line in the format label:url):</label>
+        {{ form.ics_urls }}
+    </div>
+
+<div class="form-group">
+	<label for="tools"><h3>Tools</h3></label>
+	<div class="row">
+		<div class="col-md-4">
+			<input type="text" name="search_tools" id="search_tools" value="" placeholder="Search tools..." class="form-control" style="margin-bottom: 5px;" />
+			<select multiple name="tools" id="tools" size="10" class="form-control" style="width: 100%;">
+				{% for tool in tool_list %}
+					<option value="{{ tool.id }}">{{ tool.name }}</option>
+				{% endfor %}
+			</select>
+		</div>
+		<div class="col-md-1 text-center" style="margin-top: 40px;">
+			<button type="button" id="add_tool" class="btn btn-primary">&rarr;</button><br><br>
+			<button type="button" id="remove_tool" class="btn btn-secondary">&larr;</button>
+		</div>
+		<div class="col-md-4">
+			<select multiple name="tools_selected" id="tools_selected" size="10" class="form-control" style="width: 100%;">
+				{% for tool in tools_selected %}
+					<option value="{{ tool.id }}">{{ tool.name }}</option>
+				{% endfor %}
+			</select>
+		</div>
+		<div class="col-md-3">
+			<h4 id="requirements-tool-name"></h4>
+			<div id="tool-requirements-feedback" class="form-control" style="display: none; min-height: 250px; max-height: 300px; overflow-y: auto; ">
+				<ul id="requirements-list"></ul>
+			</div>
+		</div>
+	</div>
+</div>
+
+    <button type="submit" class="btn btn-primary">Load Calendars</button>
+</form>
+
+{% if errors %}
+    <div class="alert alert-danger">
+        <ul>
+        {% for error in errors %}
+            <li>{{ error }}</li>
+        {% endfor %}
+        </ul>
+    </div>
+{% endif %}
+
+{% if available_slots %}
+	<h3>Available Slots</h3>
+	<table class="table">
+		<thead>
+			<tr>
+				<th>Start</th>
+				<th>End</th>
+				<th>Action</th>
+			</tr>
+		</thead>
+		<tbody>
+		{% for a in available_slots %}
+			<tr>
+				<td>{{ a.start }}</td>
+				<td>{{ a.end }}</td>
+				<td>
+					<button class="btn btn-success"
+						onclick="bookSlot('{{ a.start }}', '{{ a.end }}', '{{ a.tool_id }}')">
+						Book
+					</button>
+				</td>
+			</tr>
+		{% endfor %}
+		</tbody>
+	</table>
+{% endif %}
+
+{% if events %}
+    <h3>Events</h3>
+    <table class="table table-striped">
+        <thead>
+            <tr>
+                <th>Source</th>
+                <th>Title</th>
+                <th>Start</th>
+                <th>End</th>
+                <th>Location</th>
+				<th>Properties</th>
+            </tr>
+        </thead>
+        <tbody>
+        {% for event in events %}
+            <tr>
+                <td style="width: 150px;">{{ event.source }}</td>
+                <td>{{ event.title }}</td>
+                <td>{{ event.start }}</td>
+                <td>{{ event.end }}</td>
+                <td>{{ event.location }}</td>
+				<td>{{ event.event_json }}</td>
+            </tr>
+        {% endfor %}
+        </tbody>
+    </table>
+{% endif %}
+
+<script type="text/javascript">
+function bookSlot(start, end, tool_id) {
+	$.ajax({
+		url: "{% url 'book_training_slot' %}", // Update with your actual booking URL
+		type: "POST",
+		data: {
+			'start': start,
+			'end': end,
+			'tool_id': tool_id,
+			'csrfmiddlewaretoken': '{{ csrf_token }}'
+		},
+		success: function(response) {
+			alert("Slot booked successfully!");
+			location.reload();
+		},
+		error: function(xhr) {
+			alert("Failed to book slot: " + xhr.responseText);
+		}
+	});
+}
+// Move all options between lists
+function move_all(sel) {
+    var id_tag = "#" + sel;
+    $("option", id_tag).each(function() {
+        if ($(this).css("display") != "none") {
+            $(this).prop("selected", true);
+        }
+    });
+    $(id_tag).click();
+    var search_tag = "#search_" + sel;
+    if (sel.indexOf("_") == -1) {
+        search_tag += sel;
+    } else {
+        search_tag += sel.substring(0,sel.indexOf("_"));
+    }
+    $(search_tag).keyup();
+}
+
+// Pair selects for moving options
+function pair_selects(s1, s2) {
+    s1.on("click", function () {
+        $("option:selected", this).each(function () {
+            s2.append($("<option></option>").attr("value",$(this).prop("value")).text($(this).text()));
+            $(this).remove();
+        });
+        sort_options(this);
+        sort_options(s2);
+    });
+    s2.on("click", function () {
+        $("option:selected", this).each(function () {
+            s1.append($("<option></option>").attr("value",$(this).prop("value")).text($(this).text()));
+            $(this).remove();
+        });
+        sort_options(this);
+        sort_options(s1);
+    });
+}
+
+function sort_options(sel) {
+    var options = $("option", sel);
+    var arr = options.map(function(_, o) { return { t: $(o).text(), v: o.value }; }).get();
+    arr.sort(function(o1, o2) { return o1.t.toLowerCase() > o2.t.toLowerCase() ? 1 : o1.t.toLowerCase() < o2.t.toLowerCase() ? -1 : 0; });
+    options.each(function(i, o) {
+        o.value = arr[i].v;
+        $(o).text(arr[i].t);
+    });
+}
+
+// Search filter for tools
+$("#search_tools").keyup(function() {
+    var data = this.value.split(" ");
+    var options = $("#tools option");
+    if (this.value.length < 3) {
+        options.show();
+        return;
+    }
+    options.hide();
+    options.filter(function(i,v) {
+        var $t = $(this);
+        for (var d = 0; d < data.length; ++d) {
+            var s = data[d].toUpperCase();
+            if ($t.text().toUpperCase().indexOf(s) > -1) {
+                return true;
+            }
+        }
+    }).show();
+});
+
+// On submit, select all in tools_selected
+function on_submit() {
+    $("#tools_selected option").each(function() {
+        $(this).prop("selected", true);
+    });
+    return true;
+}
+
+// Initialize paired selects
+$(document).ready(function() {
+    //pair_selects($("#tools"), $("#tools_selected"));
+});
+
+const toolRequirements = {{ tool_requirements|safe }};
+
+$("#tools").on("click", "option", function() {
+	const toolId = $(this).val();
+	const toolName = $(this).text();
+	const reqDiv = $("#tool-requirements-feedback");
+	const reqList = $("#requirements-list");
+	const reqTitle = $("#requirements-tool-name");
+	reqList.empty();
+	const reqs = toolRequirements[toolId] || [];
+	if (reqs.length === 0) {
+		reqDiv.hide();
+		return;
+	}
+	reqTitle.text("Requirements for " + toolName);
+	reqs.forEach(r => {
+		const bg_color = r.status === 'completed' ? '#ccffcc' : '#ffcccc';
+		const status = r.status ? `<strong>Status:</strong> <span style="font-weight: bold; font-size: 10pt; border-radius: 12px; background-color:${bg_color};">${r.status}</span>` : '';
+		const expires = r.expires_on ? ` (expires: ${r.expires_on})` : '';
+		reqList.append(`<li><strong>${r.name}</strong>: ${r.description}<br>${status}${expires}</li>`);
+	});
+	reqDiv.show();
+});
+
+// Arrow button logic to move options between selects
+$("#add_tool").click(function() {
+	$("#tools option:selected").each(function() {
+		$("#tools_selected").append($(this).clone());
+		$(this).remove();
+	});
+});
+$("#remove_tool").click(function() {
+	$("#tools_selected option:selected").each(function() {
+		$("#tools").append($(this).clone());
+		$(this).remove();
+	});
+});
+</script>
+{% endblock %}

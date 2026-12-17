@@ -1,5 +1,6 @@
+import logging
+
 from datetime import timedelta, datetime, date, time
-from logging import getLogger
 
 from django.core.mail import send_mail
 from django.db.models import Q
@@ -8,16 +9,25 @@ from django.template import Template, Context
 from django.utils import timezone
 from django.utils.dateparse import parse_time, parse_date, parse_datetime
 
-from NEMO.models import Reservation, AreaAccessRecord, ScheduledOutage, PhysicalAccessLevel, Project, User, Tool, ProbationaryQualifications
+from NEMO.models import Reservation, AreaAccessRecord, ScheduledOutage, PhysicalAccessLevel, Project, User, Tool, ProbationaryQualifications, ToolRequirement, AreaRequirement, UserRequirementProgress, Requirement
 from NEMO.utilities import format_datetime
 from NEMO.views.customization import get_customization, get_media_file_contents
+from NEMO.views.requirements_admin import evaluate_requirements
 
-logger = getLogger(__name__)
+logger = logging.getLogger(__name__)
 
 def check_policy_to_enable_tool(tool, operator, user, project, staff_charge, request):
 	"""
 	Check that the user is allowed to enable the tool. Enable the tool if the policy checks pass.
 	"""
+	# Check for requirements fulfillment if the operator is not a staff member
+	if not operator.is_staff:
+		meets, missing = evaluate_requirements(operator, tool)
+		if not meets:
+			msg = "You do not meet the requirements to use this tool.  The following requirements need to be completed:<br/><br/>"
+			for req in missing:
+				msg += "- {}<br/>".format(req['name'])
+			return HttpResponseBadRequest(msg)
 
 	# The tool must be visible to users.
 	if not tool.visible:
@@ -100,11 +110,12 @@ def check_policy_to_enable_tool(tool, operator, user, project, staff_charge, req
 			return HttpResponseBadRequest("A reservation is required to enable this tool.")
 
 	# Prevent tool login for user from a different core
-	active_core_id = request.session.get("active_core_id")
-	if str(active_core_id) != "0" and str(active_core_id) != "None":
-		msg = "The " + tool.name + " is part of the core " + tool.core_id.name + ". You cannot operate a tool that is part of a different core."
-		if str(tool.core_id.id) not in str(active_core_id) and not ProbationaryQualifications.objects.filter(tool=tool, user=operator, disabled=False).exists() and not operator.is_superuser:
-			return HttpResponseBadRequest(msg)
+	if operator.is_staff:
+		active_core_id = request.session.get("active_core_id")
+		if str(active_core_id) != "0" and str(active_core_id) != "None":
+			msg = "The " + tool.name + " is part of the core " + tool.core_id.name + ". You cannot operate a tool that is part of a different core."
+			if str(tool.core_id.id) not in str(active_core_id) and not ProbationaryQualifications.objects.filter(tool=tool, user=operator, disabled=False).exists() and not operator.is_superuser:
+				return HttpResponseBadRequest(msg)
 
 
 	return HttpResponse()
@@ -114,6 +125,14 @@ def check_policy_to_enable_tool_for_multi(tool, operator, user, project, request
 	"""
 	Check that the user is allowed to enable the tool. Enable the tool if the policy checks pass.
 	"""
+	# Check for requirements fulfillment if the operator is not a staff member
+	if not operator.is_staff:
+		meets, missing = evaluate_requirements(operator, tool)
+		if not meets:
+			msg = "You do not meet the requirements to use this tool.  The following requirements need to be completed:<br/><br/>"
+			for req in missing:
+				msg += "- {}<br/>".format(req['name'])
+			return HttpResponseBadRequest(msg)
 
 	# The tool must be visible to users.
 	if not tool.visible:
@@ -167,22 +186,33 @@ def check_policy_to_enable_tool_for_multi(tool, operator, user, project, request
 			return HttpResponseBadRequest("A reservation is required to enable this tool.")
 
 	# Prevent tool login for user from a different core
-	active_core_id = request.session.get("active_core_id")
-	if str(active_core_id) != "0" and str(active_core_id) != "None":
-		msg = "The " + tool.name + " is part of the core " + tool.core_id.name + ". You cannot operate a tool that is part of a different core."
-		if str(tool.core_id.id) not in str(active_core_id) and not ProbationaryQualifications.objects.filter(tool=tool, user=operator, disabled=False).exists() and not operator.is_superuser:
-			return HttpResponseBadRequest(msg)
+	if operator.is_staff:
+		active_core_id = request.session.get("active_core_id")
+		if str(active_core_id) != "0" and str(active_core_id) != "None":
+			msg = "The " + tool.name + " is part of the core " + tool.core_id.name + ". You cannot operate a tool that is part of a different core."
+			if str(tool.core_id.id) not in str(active_core_id) and not ProbationaryQualifications.objects.filter(tool=tool, user=operator, disabled=False).exists() and not operator.is_superuser:
+				return HttpResponseBadRequest(msg)
 
 
 	return HttpResponse()
 
 
 def check_policy_to_disable_tool(tool, operator, downtime, request):
+	# Check for requirements fulfillment if the operator is not a staff member
+	if not operator.is_staff:
+		meets, missing = evaluate_requirements(operator, tool)
+		if not meets:
+			msg = "You do not meet the requirements to use this tool.  The following requirements need to be completed:<br/><br/>"
+			for req in missing:
+				msg += "- {}<br/>".format(req['name'])
+			return HttpResponseBadRequest(msg)
+
 	# Prevent tool disabling from a user in a different core
-	active_core_id = request.session.get("active_core_id")
-	if str(active_core_id) != "0" and str(active_core_id) != "None":
-		if str(tool.core_id.id) not in str(active_core_id) and not ProbationaryQualifications.objects.filter(tool=tool, user=operator, disabled=False).exists() and not operator.is_superuser:
-			return HttpResponseBadRequest("You cannot disable a tool that is part of a different Core.")
+	if operator.is_staff:
+		active_core_id = request.session.get("active_core_id")
+		if str(active_core_id) != "0" and str(active_core_id) != "None":
+			if str(tool.core_id.id) not in str(active_core_id) and not ProbationaryQualifications.objects.filter(tool=tool, user=operator, disabled=False).exists() and not operator.is_superuser:
+				return HttpResponseBadRequest("You cannot disable a tool that is part of a different Core.")
 
 	""" Check that the user is allowed to disable the tool. """
 	current_usage_event = tool.get_current_usage_event()
@@ -205,11 +235,24 @@ def check_policy_to_disable_tool(tool, operator, downtime, request):
 
 
 def check_policy_to_save_reservation(request, cancelled_reservation, new_reservation, user, explicit_policy_override):
+	logging.basicConfig(level=logging.INFO)
 	""" Check the reservation creation policy and return a list of policy problems """
+	#logger.info("check_policy_to_save_reservation called for user: %s, tool: %s", user, new_reservation.tool)
 
 	# The function will check all policies. Policy problems are placed in the policy_problems list. overridable is True if the policy problems can be overridden by a staff member.
 	policy_problems = []
 	overridable = False
+
+	# Check for requirements fulfillment if the operator is not a staff member
+	if not user.is_staff:
+		meets, missing = evaluate_requirements(user, new_reservation.tool)
+		#logger.info("User staff check: is_staff=%s, meets_requirements=%s, missing=%s", user.is_staff, meets, missing)
+		if not meets:
+			msg = "You do not meet the requirements to make reservations for this tool.  The following requirements need to be completed:<br/><br/>"
+			for req in missing:
+				msg += "- {}<br/>".format(req['name'])
+			policy_problems.append(msg)
+			#logger.warning("Requirements not met for user: %s, missing: %s", user, missing)
 
 	new_reservation_start = parse_datetime(str(new_reservation.start))
 	new_reservation_start = new_reservation_start.astimezone(timezone.get_current_timezone())
@@ -405,6 +448,7 @@ def check_policy_to_save_reservation(request, cancelled_reservation, new_reserva
 			policy_problems.append("You may only reserve up to " + str(new_reservation.tool.maximum_future_reservation_time) + " minutes of time on this tool, starting from the current time onward.")
 
 	# Return the list of all policies that are not met.
+	#logger.info("Returning from check_policy_to_save_reservation: problems=%s, overridable=%s", policy_problems, overridable)
 	return policy_problems, overridable
 
 
