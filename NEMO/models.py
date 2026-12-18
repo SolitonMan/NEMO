@@ -624,7 +624,7 @@ class Tool(models.Model):
 		return ScheduledOutage.objects.filter(Q(tool=self.id) | Q(resource__fully_dependent_tools__in=[self.id]), start__lte=timezone.now(), end__gt=timezone.now()).exists()
 
 	def is_configurable(self):
-		return self.configuration_set.exists()
+		return self.configuration_set.filter(is_active=True).count() > 0
 	is_configurable.admin_order_field = 'configuration'
 	is_configurable.boolean = True
 	is_configurable.short_description = 'Configurable'
