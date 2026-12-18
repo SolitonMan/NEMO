@@ -34,7 +34,7 @@ from django.utils.safestring import mark_safe
 
 from NEMO.decorators import disable_session_expiry_refresh
 from NEMO.forms import MultiCalendarForm, ToolDurationFormSet, SingleToolScheduleForm, MultiUserTrainingSetupForm, TraineeProjectFormSet
-from NEMO.models import Tool, Reservation, Configuration, ReservationConfiguration, ReservationProject, ReservationNotification, Consumable, UsageEvent, UsageEventProject, AreaAccessRecord, StaffCharge, StaffChargeProject, User, Project, ScheduledOutage, ScheduledOutageCategory, UserProfile, UserProfileSetting, Sample, ToolRequirement, Requirement, UserRequirementProgress, ProbationaryQualifications, TrainingSession
+from NEMO.models import Tool, Reservation, Configuration, ReservationConfiguration, ReservationProject, ReservationNotification, Consumable, UsageEvent, UsageEventProject, AreaAccessRecord, StaffCharge, StaffChargeProject, User, Project, ScheduledOutage, ScheduledOutageCategory, UserProfile, UserProfileSetting, Sample, ToolRequirement, Requirement, UserRequirementProgress, ProbationaryQualifications, TrainingSession, TrainingAvailability
 from NEMO.utilities import EmailCategory, create_email_log, bootstrap_primary_color, create_email_attachment, extract_times, extract_dates, format_datetime, parse_parameter_string
 from NEMO.views.constants import ADDITIONAL_INFORMATION_MAXIMUM_LENGTH
 from NEMO.views.customization import get_customization, get_media_file_contents
@@ -2442,7 +2442,7 @@ def extract_event_properties(event):
 	return json.dumps(properties, indent=2)
 
 
-def fetch_busy_calendar(url, errors):
+def fetch_busy_calendar(url, errors, window_start=None, window_end=None):
 	events = []
 	if not url:
 		return events
@@ -2458,13 +2458,85 @@ def fetch_busy_calendar(url, errors):
 				if dtstart and dtend:
 					start = dtstart.dt if hasattr(dtstart, 'dt') else dtstart
 					end = dtend.dt if hasattr(dtend, 'dt') else dtend
-					events.append({"start": ensure_datetime(start), "end": ensure_datetime(end)})
+					start = ensure_datetime(start)
+					end = ensure_datetime(end)
+
+					rrule = event.get('rrule')
+					if rrule:
+						rule_text = rrule.to_ical().decode('utf-8')
+						expansion_start = ensure_datetime(window_start or start)
+						expansion_end = ensure_datetime(window_end or start + datetime.timedelta(days=365))
+						rule = rrulestr(rule_text, dtstart=start)
+						duration = end - start
+
+						for occurrence in rule.between(expansion_start, expansion_end, inc=True):
+							occurrence = ensure_datetime(occurrence)
+							events.append({
+								"start": occurrence,
+								"end": occurrence + duration,
+							})
+					else:
+						events.append({"start": start, "end": end})
 	except Exception as e:
 		errors.append("Failed to load a shared calendar: " + str(e))
 	return events
 
+def get_training_availability_busy(trainer, tool, window_start, window_end):
+	records = TrainingAvailability.objects.filter(staff=trainer, tool=tool)
+	if not records.exists():
+		return None
 
-def find_sequential_training_slots(entries, busy_lists, window_start, window_end):
+	window_start = ensure_datetime(window_start)
+	window_end = ensure_datetime(window_end)
+	timezone_name = timezone.get_current_timezone()
+	window_start_local = window_start.astimezone(timezone_name)
+	window_end_local = window_end.astimezone(timezone_name)
+
+	allowed = []
+	for availability in records:
+		date_range_start = window_start_local.date()
+		date_range_end = window_end_local.date()
+
+		if availability.start_date:
+			date_range_start = max(date_range_start, availability.start_date)
+		if availability.end_date:
+			date_range_end = min(date_range_end, availability.end_date)
+
+		current_date = date_range_start
+		while current_date <= date_range_end:
+			if current_date.weekday() == availability.weekday:
+				start_naive = datetime.datetime.combine(current_date, availability.start_time)
+				end_naive = datetime.datetime.combine(current_date, availability.end_time)
+				start = timezone.make_aware(start_naive, timezone_name)
+				end = timezone.make_aware(end_naive, timezone_name)
+
+				if end > window_start and start < window_end:
+					allowed.append({
+						"start": max(start, window_start),
+						"end": min(end, window_end),
+					})
+			current_date += datetime.timedelta(days=1)
+
+	allowed.sort(key=lambda event: event["start"])
+	merged_allowed = []
+	for event in allowed:
+		if not merged_allowed or event["start"] > merged_allowed[-1]["end"]:
+			merged_allowed.append(dict(event))
+		else:
+			merged_allowed[-1]["end"] = max(merged_allowed[-1]["end"], event["end"])
+
+	busy = []
+	current_time = window_start
+	for event in merged_allowed:
+		if current_time < event["start"]:
+			busy.append({"start": current_time, "end": event["start"]})
+		current_time = max(current_time, event["end"])
+	if current_time < window_end:
+		busy.append({"start": current_time, "end": window_end})
+
+	return busy
+
+def find_sequential_training_slots(entries, busy_lists, window_start, window_end, trainer=None):
 	schedule = []
 	current_time = window_start
 
@@ -2483,10 +2555,36 @@ def find_sequential_training_slots(entries, busy_lists, window_start, window_end
 				end__gte=current_time, start__lte=window_end
 			)
 		]
+		tool_busy += [
+			{"start": ensure_datetime(outage.start), "end": ensure_datetime(outage.end)}
+			for outage in ScheduledOutage.objects.filter(
+				Q(tool=tool) | Q(resource__fully_dependent_tools=tool),
+				start__lt=window_end,
+				end__gt=current_time,
+			)
+		]
 
 		events_grouped = [tool_busy] + busy_lists
+		availability_busy = None
+		if trainer:
+			availability_busy = get_training_availability_busy(
+				trainer,
+				tool,
+				current_time,
+				window_end,
+			)
+		if availability_busy is not None:
+			events_grouped.append(availability_busy)
 
-		slots = find_available_slots(events_grouped, duration, current_time, window_end, 1, tool.id)
+		slots = find_available_slots(
+			events_grouped,
+			duration,
+			current_time,
+			window_end,
+			1,
+			tool.id,
+			enforce_business_hours=availability_busy is None,
+		)
 
 		if not slots:
 			return schedule, "No common available time could be found for " + str(tool.name) + " within the requested window."
@@ -2582,9 +2680,20 @@ def multi_user_training_schedule(request):
 			busy_lists = []
 			for trainee, _ in trainee_project_pairs:
 				busy_lists.append(fetch_busy_calendar(trainee.user_shareable_calendar_link, errors))
-			busy_lists.append(fetch_busy_calendar(trainer.user_shareable_calendar_link, errors))
+			busy_lists.append(fetch_busy_calendar(
+				trainer.user_shareable_calendar_link,
+				errors,
+				window_start,
+				window_end,
+			))
 
-			schedule, failure = find_sequential_training_slots(entries, busy_lists, window_start, window_end)
+			schedule, failure = find_sequential_training_slots(
+				entries,
+				busy_lists,
+				window_start,
+				window_end,
+				trainer,
+			)
 
 			if failure:
 				errors.append(failure)
